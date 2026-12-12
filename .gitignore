@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.dll
+*.exe
+*.pdb
+*.osd
+*.ch
+*.stp
+*.step
+*.gpr
+*.rep/
+full-v19/
+*.log
+.env
+.vs/

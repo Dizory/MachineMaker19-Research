@@ -1,0 +1,176 @@
+#requires -Version 7.0
+# Invoked by Probe-GenericLayouts.ps1 -SwissRoundTrip after setting up the host.
+param($Machine, [string] $Folder, [string] $Variant, [string] $Triangle, [switch]$RenameB, [string] $Blocks)
+$ErrorActionPreference = 'Stop'
+$save = [Assets.Scripts.Model.Assembly.AssemblySerializationSession]::new()
+$load = [Assets.Scripts.Model.Assembly.AssemblyDeserializationSession]::new()
+[MM19LayoutHost]::SaveSession = $save
+[MM19LayoutHost]::LoadSession = $load
+[MM19LayoutHost]::Mechanism = $Machine
+$presenter = [Reflection.DispatchProxy]::Create([IMechanismPresenter],[MM19LayoutHost])
+$reader = [Assets.Scripts.Serialization.MachineScheme.MachineSchemeDeserializer]
+$writer = [Assets.Scripts.Serialization.MachineScheme.MachineSchemeSerializer]
+$swissData = [Assets.Scripts.Serialization.MachineScheme.MachineSchemeData.SwissTypeMachineData]
+$id = 'TestSwiss' + [IO.Directory]::GetFiles($Folder,'*.xml').Length
+$path = Join-Path $Folder "$id.xml"
+$save.Start()
+$save.SetSchemeMainFolder($Folder)
+$collection = $reader::LoadInheritedFromSwissType2FBMachine($id)
+$save.SetMachineCollection($collection)
+$ext = [Assets.Scripts.Model.MachineScheme.SCTypeExtensions]
+$schema = $ext::GetChildByType($collection,"Schema")
+if (!$schema) { $schema = $ext::GetChildById($collection,"Schema") }
+$ext::MakeObjectByType($schema,$collection.XMLObjectType)
+$schema.Parent = $collection
+$axis = $Machine.GetNodeByNodeType([Assets.Scripts.Model.Mechanisms.SwissTypeMachine+STM_NodeType]::B)
+$axis.AxisParameters.Control = 'Manual'
+if ($RenameB) { $axis.AxisParameters.Address = 'B2' }
+$center = [MachineCore.Mathematics.Vector3D]::new(12.5,-25.25,37.75)
+$axis.Location.SetPosition([ref]$center)
+$conn = $axis.GetIncomingMovableConnection()
+$conn.Min = 0
+$conn.Max = 90
+if ($Blocks) {
+    function Add-ProbeHolder($block, [int]$number) {
+        $block.Enabled = $true
+        $holder = [Assets.Scripts.Model.MachineNodeType.ToolHolderNode]::new($Machine)
+        $holder.Name = "Test$number"
+        $holder.N = $number
+        [void]$holder.ConnectToNode($block, 'Fixed')
+        $point = [MachineCore.Mathematics.Vector3D]::new(1,2,3)
+        $holder.Location.SetPosition([ref]$point)
+    }
+    if ($Blocks -in 'AtLimit','OverLimit') {
+        $extra = [int]($Blocks -eq 'OverLimit')
+        $Machine.AxialToolsThickness = 23.75
+        foreach ($i in 1..(9 + $extra)) {
+            Add-ProbeHolder $Machine.X1TurnBlockNode $i
+            Add-ProbeHolder $Machine.BTools1BlockNode (10 + $i)
+        }
+    } else {
+        Add-ProbeHolder $Machine.X1TurnBlockNode 7
+        if ($Blocks -ne 'Sub') { Add-ProbeHolder $Machine.BTools1BlockNode 11 }
+        if ($Blocks -ne 'Main') { Add-ProbeHolder $Machine.BTools2BlockNode 22 }
+    }
+}
+$images = Join-Path $Folder 'Images'
+[void][IO.Directory]::CreateDirectory($images)
+foreach ($node in $Machine.Nodes) {
+    $target = Join-Path $images ($id + '_' + $Machine.GetNodeTypeByNode($node) + '.osd')
+    [IO.File]::Copy($Triangle,$target)
+    $node.VisualModel.FileName = $target
+}
+[void]$swissData::SaveSwiss2FBMachine($schema, $presenter)
+if (!$writer::SaveToPath($save.GetResultSCCollection(), $path)) { throw "Save failed for $path" }
+$doc = [xml][IO.File]::ReadAllText($path)
+if (!$writer::CheckSchemeContentHash($doc)) { throw "Invalid hash in $path" }
+$load.Start()
+$load.SetSCCollectionItems($reader::LoadSCCollectionItemsFromPath($path), $path)
+$mechanisms = $swissData::LoadSwissTypeMachineFromXML($load).GetAwaiter().GetResult()
+$restored = $mechanisms[0].GetNodeByNodeType([Assets.Scripts.Model.Mechanisms.SwissTypeMachine+STM_NodeType]::B)
+$joint = $restored.GetIncomingMovableConnection()
+$position = $restored.Location.Value.Position
+if ($position.X -ne $center.X -or $position.Y -ne $center.Y -or $position.Z -ne $center.Z) {
+    throw "Rotation center mismatch for $Variant"
+}
+if ($mechanisms.Count -ne 1 -or $restored.AxisParameters.Control -ne 'Manual' -or
+    !$joint -or $joint.Min -ne 0 -or $joint.Max -ne 90 -or $Machine.Nodes.Count -ne $mechanisms[0].Nodes.Count) {
+    throw "Restored machine does not match $Variant"
+}
+$matchesCount = 0
+foreach ($source in $Machine.Nodes) {
+    $target = $mechanisms[0].GetNodeByNodeType($Machine.GetNodeTypeByNode($source))
+    $expectedAddress = if ($RenameB -and $source -eq $axis) { 'B' } else { $source.AxisParameters.Address }
+    if (!$target -or $expectedAddress -ne $target.AxisParameters.Address -or
+        $source.GetParent().AxisParameters.Address -ne $target.GetParent().AxisParameters.Address -or
+        $target.VisualModel.FileName -ne $source.VisualModel.FileName -or ![IO.File]::Exists($target.VisualModel.FileName)) {
+        throw "Node, address, parent or file mismatch in $Variant at $($source.Name)"
+    }
+    $matchesCount++
+    if ($source.GetIncomingConnectionType() -eq 'Linear') {
+        $d = $source.GetIncomingMovableConnection().DirectionD
+        $dd = $target.GetIncomingMovableConnection().DirectionD
+        if ($d.X -ne $dd.X -or $d.Y -ne $dd.Y -or $d.Z -ne $dd.Z) {
+            throw "Direction mismatch for $Variant at $($source.Name) $d vs $dd"
+        }
+    }
+}
+$maxError = 0
+foreach ($angle in 0,45,90) {
+    $value = [Func[Assets.Scripts.Model.MachineNode,Nullable[double]]] {
+        param($item)
+        if ($item -eq $restored) { return [double]$angle }
+        return $null
+    }
+    $fixed = $mechanisms[0].GetNodeRealWorldD($restored.GetParent(),$value)
+    $moving = $mechanisms[0].GetNodeRealWorldD($restored,$value)
+    if (!$angle) { $zeroFixed = $fixed; $zeroMoving = $moving }
+    $dot = 0.0
+    foreach ($r in 0..2) {
+        foreach ($c in 0..3) {
+            $maxError = [Math]::Max([double]$maxError,[Math]::Abs($fixed[$r,$c] - $zeroFixed[$r,$c]))
+        }
+        $maxError = [Math]::Max([double]$maxError,[Math]::Abs($moving[$r,3] - $zeroMoving[$r,3]))
+        $dot += $moving[$r,0] * $zeroMoving[$r,0]
+    }
+    $maxError = [Math]::Max([double]$maxError,[Math]::Abs($dot - [Math]::Cos($angle * [Math]::PI / 180)))
+}
+if (![double]::IsFinite($maxError) -or $maxError -gt 1e-8) { throw "Unexpected movement in $Variant ($maxError)" }
+if ($Blocks) {
+    $machineBack = $mechanisms[0]
+    $main = $machineBack.BTools1BlockNode.GetChilds()
+    $sub = $machineBack.BTools2BlockNode.GetChilds()
+    $turn = $machineBack.X1TurnBlockNode.GetChilds()
+    if ($Blocks -in 'AtLimit','OverLimit') {
+        if ($machineBack.AxialToolsThickness -ne 23.75 -or ($turn.N -join ',') -ne (1..9 -join ',') -or
+            ($main.N -join ',') -ne (11..19 -join ',') -or $sub.Count -ne 0) { throw "Unexpected capacity $path" }
+        [pscustomobject]@{
+            Template = $Variant
+            Requested = $Machine.BTools1BlockNode.GetChilds().Count
+            X1Turn = $turn.Count
+            BTools1 = $main.Count
+            Thickness = $machineBack.AxialToolsThickness
+            File = $path
+        }
+        return
+    }
+    if ($main.Count -ne 1 -or $sub.Count -ne 0 -or $turn.Count -ne 1 -or $turn[0].N -ne 7 -or
+        $main[0].N -ne $(if ($Blocks -eq 'Sub') {22} else {11})) { throw "Unexpected block layout $path" }
+    $val = $main[0].Location.Value.Position
+    $lathe = $turn[0].Location.Value.Position
+    $params = $doc.SelectNodes('//MachineDimensions/AxialTools/*[N]')
+    $savedPoint = @($params[0].X.DefaultValue,$params[0].Y.DefaultValue,$params[0].Z.DefaultValue) -join ' '
+    $readPoint = @($val.X,$val.Y,$val.Z) -join ' '
+    if ($params.Count -ne 1 -or $params[0].N.DefaultValue -ne [string]$main[0].N -or
+        $savedPoint -ne $(if ($Blocks -eq 'Sub') {'-1 -2 3'} else {'-2 -1 -3'}) -or
+        $readPoint -ne $(if ($Blocks -eq 'Sub') {'2 1 -3'} else {'1 2 3'}) -or
+        (@($lathe.X,$lathe.Y,$lathe.Z) -join ' ') -ne '1 2 3') {
+        throw "Unexpected holder position $path"
+    }
+    [pscustomobject]@{
+        Template = $Variant
+        Blocks = $Blocks
+        X1Turn = $turn[0].N
+        X1Position = @($lathe.X,$lathe.Y,$lathe.Z) -join ' '
+        Main = $main[0].N
+        StoredPosition = $savedPoint
+        MainPosition = $readPoint
+        SubCount = $sub.Count
+        File = $path
+    }
+    return
+}
+[pscustomobject]@{
+    Template = $Variant
+    InputAddress = $axis.AxisParameters.Address
+    OutputAddress = $restored.AxisParameters.Address
+    Before = $axis.GetParent().AxisParameters.Address
+    After = $restored.GetParent().AxisParameters.Address
+    Control = $restored.AxisParameters.Control
+    Min = $joint.Min
+    Max = $joint.Max
+    Center = @($position.X,$position.Y,$position.Z) -join ' '
+    Nodes = $matchesCount
+    MaxError = $maxError
+    File = $path
+}
