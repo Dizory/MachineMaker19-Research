@@ -1,6 +1,6 @@
 # Обмен сборкой между CLI и MachineMakerMcp
 
-Рабочий проект формата `mm.assembly/1` для обсуждения с Андреем (anzory). Первая реализация связывает `audit_assembly.py` из Research и `inspect_assembly` из [MachineMakerMcp](https://github.com/Dizory/MachineMakerMcp/tree/main). Совместимость с отдельным CLI `sprutcam-mm` ожидает проверки его автором.
+Рабочий проект формата `mm.assembly/1`. Первая реализация связывает `audit_assembly.py` из Research и `inspect_assembly` из [MachineMakerMcp](https://github.com/Dizory/MachineMakerMcp/tree/main). По [отчёту Андрея](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7675291985) ответы CLI `sprutcam-mm` и MCP совпали на контрольном примере и учебной сборке для версий 19 и 20. Поле `nodeId` в диагностике пока не предусмотрено схемой v1.
 
 [JSON Schema](assembly-v1.schema.json) · [Пример без бинарных файлов](example.mm.json) · [План совместных проверок](../INTEGRATION.md)
 
