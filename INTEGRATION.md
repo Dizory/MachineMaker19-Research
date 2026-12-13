@@ -1,6 +1,6 @@
 # MachineMaker Tools · Совместная проверка
 
-Рабочий план от 13 декабря 2026 года. Ветки `integration/mm-tools-v1` в Research и [MachineMakerMcp](https://github.com/Dizory/MachineMakerMcp/tree/integration/mm-tools-v1) основаны на двух PR Андрея. Решения по слиянию и выпуску принимаются отдельно. Ветки не подключены к автообновлению.
+Первый этап объединения Research и [MachineMakerMcp](https://github.com/Dizory/MachineMakerMcp) основан на двух PR Андрея. Исходный код в `main` позволяет проверить обмен сборками. Публикация подписанного выпуска и обновление установленного MCP выполняются отдельно.
 
 ## Как разделить работу
 
