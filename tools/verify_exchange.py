@@ -13,7 +13,23 @@ from threading import Timer
 from audit_osd import decode
 
 
-def verify(server, installation, manifest=None, library=False):
+def check_logstep(source, result):
+    """Regression profile for the two LogSTEP errors in the training assembly."""
+    diagnostics = [dict(code="converter_error", line=i) for i in (6, 8)]
+    if (result["schema"] != "mm.inspection/1" or result["complete"] is not False
+            or result["diagnostics"] != diagnostics or source["diagnostics"] != diagnostics
+            or result["units"] != source["units"] or result["nodes"] != source["nodes"]
+            or len(result["nodes"]) != 112):
+        raise ValueError("Unexpected tree, units, completion flag or LogSTEP diagnostics")
+    expected = {m["path"]: m["ch"] for m in source["models"]}
+    actual = {m["path"]: m["ch"] for m in result["models"]}
+    if (len(source["models"]) != 34 or len(result["models"]) != 34 or len(actual) != 34
+            or actual != expected or "error" in actual.values()
+            or any(m["status"] != "ok" or not m["mesh"] for m in result["models"])):
+        raise ValueError("Expected 34 readable models with preserved CH statuses")
+
+
+def verify(server, installation, manifest=None, library=False, endeffector=None):
     base = installation.parent / "Machines/Schemas"
     working = base / "Abstract/Images/LowerEDMHead.osd"
     mira = base / "Milling/5-axis (AB)/Mira2/Images/AxisY.osd"
@@ -57,6 +73,13 @@ def verify(server, installation, manifest=None, library=False):
         for key in ("vertices", "normals", "groups", "lines", "snaps"):
             if model[key] != expected[key.capitalize()]:
                 raise ValueError((path, key, model[key], expected[key.capitalize()]))
+
+    def verify_logstep(path, label):
+        report = success("inspect_assembly", path)
+        check_logstep(json.loads(path.read_text(encoding="utf-8-sig")), report)
+        for model in report["models"]:
+            check_model(path.parent / model["path"], model["mesh"])
+        print(label, "112 nodes, 34 ok, complete=false, converter_error lines 6 and 8", flush=True)
 
     try:
         send("initialize", dict(protocolVersion="2025-06-18", capabilities={},
@@ -105,6 +128,24 @@ def verify(server, installation, manifest=None, library=False):
                 raise ValueError("Changed model accepted")
             print("Repeated references, missing model, logs, digest and empty model passed", flush=True)
 
+            # Match the reported counts, not the shape or hierarchy of endeffector.step.
+            names = [f"copy{i}.osd" for i in range(34)]
+            for name in names:
+                shutil.copyfile(working, root / name)
+            groups = [dict(Name=f"Group {i}", Items=[
+                dict(Name=f"Part {j}", Model=names[j % len(names)])
+                for j in range(i * 36, (i + 1) * 36)]) for i in range(3)]
+            tree = root / "synthetic.step.JSON"
+            tree.write_text(json.dumps(dict(Name="Synthetic", Items=groups)), "utf-8")
+            (root / "LogSTEP.txt").write_text("\n" * 5 + "ERR: schema\ninfo\nERR: unicode\n", "utf-8")
+            run = subprocess.run([sys.executable, "-B", Path(__file__).with_name("audit_assembly.py"),
+                                  tree, "--exchange"], stdout=subprocess.PIPE, timeout=30)
+            if run.returncode != 2:
+                raise ValueError("Expected LogSTEP diagnostics")
+            verify_logstep(Path(json.loads(run.stdout)["exchange_path"]), "Synthetic")
+
+        if endeffector:
+            verify_logstep(endeffector, "Endeffector")
         if manifest:
             report = success("inspect_assembly", manifest)
             if not report["complete"] or any(m["status"] != "ok" for m in report["models"]):
@@ -139,8 +180,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
     parser.add_argument("installation", type=Path)
-    parser.add_argument("--manifest", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--manifest", type=Path)
+    mode.add_argument("--endeffector-manifest", type=Path,
+                      help="check the training export with two known LogSTEP errors")
     parser.add_argument("--library", action="store_true")
     args = parser.parse_args()
     verify(args.server.resolve(strict=True), args.installation.resolve(strict=True),
-           args.manifest.resolve(strict=True) if args.manifest else None, args.library)
+           args.manifest.resolve(strict=True) if args.manifest else None, args.library,
+           args.endeffector_manifest.resolve(strict=True) if args.endeffector_manifest else None)
