@@ -41,6 +41,7 @@ class SwissPoseTests(unittest.TestCase):
             holders = dims.findall(group + "/*[N]")
             self.assertEqual(len(holders), 1)
             holder = holders[0]
+            self.assertEqual(holder.tag, "Tool1")
             self.assertEqual(holder.find("N").attrib["DefaultValue"], str(number))
             self.assertEqual(holder.find("Enabled").attrib["DefaultValue"], "True")
             self.assertEqual(xyz(holder), point)
