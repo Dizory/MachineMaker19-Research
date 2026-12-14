@@ -29,6 +29,10 @@
 | MM-09 · [От нуля до двух назначений](contracts/layout/README.md#от-нуля-до-двух-назначений) | Все 11 вариантов на 19 и 20. Подтверждены отказ для пустой сборки и запись остальных десяти. Пройдены 29 тестов Python | Сверены [четыре граничных примера Андрея](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7691755735). Добавлен [способ сохранить проверенные копии для CAM](contracts/layout/README.md#копии-для-независимой-проверки-в-cam) |
 | MM-09 · [Содержимое черновика](contracts/layout/README.md#проверка-содержимого-в-самом-mcp) | [MachineMakerMcp 6874df2](https://github.com/Dizory/MachineMakerMcp/commit/6874df230981259de3c20fb24be81b948a6520cd) проверяет SHA-256 без команды матрицы и позу отдельно. На каждой установке 13 успешных записей и 4 отказа для дубликатов матрицы | Воспроизведены [дополнительные примеры CLI](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7691890298). На 19 и 20 прошли по 26 тестов Release и 15 проверок входов через stdio. Прошли 29 тестов Python |
 
+## MM-09 · [Четырёхугольные грани STEP](contracts/layout/README.md#четырёхугольные-грани-step)
+
+В [MachineMakerMcp d8048e0](https://github.com/Dizory/MachineMakerMcp/commit/d8048e07df91b7ca4d90885e92b94eeb374964dc) поддержаны плоские выпуклые четырёхугольники POLY_LOOP. На двух вхождениях нашей [призмы](contracts/layout/prism-pair.step) получено 16 треугольников, на двух вхождениях [бруска Андрея](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7709932778) — 24. На 19.11.0 и 20.4.1 сверены координаты и байты OSD, прямые привязки и дочерний Fixed. Скрещённая грань №42 даёт `STEP_FACET_PLANE` до создания комплекта.
+
 ## MM-09 · [Координаты вершин относительно Base](contracts/layout/README.md#координаты-вершин-относительно-base)
 
 На каждой установке сверены 144 координаты на четырёх узлах черновика MCP 129a98d. Максимальное отклонение 3,55 × 10⁻¹⁵ мм. Для Z подтверждён порядок применения позы изображения и постоянного переноса из XML. Прошли 45 тестов Python. Движения в CAM не проверялись.
