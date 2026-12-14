@@ -8,7 +8,8 @@ param(
     [ValidateSet('none','X','Z','XZ')] [string] $Variant = 'XZ',
     [ValidateSet('AB','BA','12','21')] [string] $SiblingOrder,
     [switch] $WithoutX,
-    [switch] $OccurrencePlan
+    [switch] $OccurrencePlan,
+    [switch] $ReadTransferred
 )
 $ErrorActionPreference = 'Stop'
 & "$PSScriptRoot/Probe-Template.ps1" -MachineMaker $MachineMaker -CamExe $CamExe | Out-Null
@@ -90,6 +91,73 @@ if ($OccurrencePlan) {
             $nodes[$axis+'Aux']=$machine.AddNode($axis+'Aux',$parent,[Assets.Scripts.Model.MachineNode+ConnectionType]::Fixed)
         }
     }
+}
+
+if ($ReadTransferred) {
+    if (!$OccurrencePlan -or $nodes.Count -ne 3) {throw 'expected the fixed X sample'}
+    $job=Get-Content -LiteralPath "$CaseRoot/transfer.json" -Raw | ConvertFrom-Json -AsHashtable
+    if ($job.id -cnotmatch '^MM_[a-f0-9]{32}\z') {throw 'draft identity'}
+    $folder=Join-Path $CaseRoot 'Копия станка'
+    $path=Join-Path $folder ($job.id+'.xml')
+    $locks=[Collections.Generic.List[IO.FileStream]]::new()
+    try {
+        # Deny fallback to the private fixture while its relocated copy is being loaded.
+        foreach ($name in @($job.id+'.xml') + @($nodes.Keys | ForEach-Object {"Images/$_.osd"})) {
+            $source=Join-Path $job.source $name
+            $locks.Add([IO.File]::Open($source,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None))
+            try {
+                [IO.File]::OpenRead($source).Dispose()
+                throw 'unexpected shared access to original file'
+            } catch [IO.IOException] {
+                if (($_.Exception.HResult -band 65535) -ne 32) {throw}
+            }
+            if ((Get-FileHash -LiteralPath (Join-Path $folder $name)).Hash -ne $job.hashes[$name]) {throw 'copy hash'}
+        }
+        $doc=[xml][IO.File]::ReadAllText($path)
+        if (!$writer::CheckSchemeContentHash($doc)) {throw 'scheme hash'}
+        $entry=$doc.SelectSingleNode("/SCCollection/SCType[@Type='AbstractMachine' and @ID='$($job.id)']")
+        if ($entry.GUID.DefaultValue -cne $job.guid -or
+            $entry.SelectSingleNode('Name').DefaultValue -cne $job.id) {throw 'identity'}
+        $load=[MM19LayoutHost]::LoadSession
+        $load.Start()
+        $load.SetSCCollectionItems($loader::LoadSCCollectionItemsFromPath($path),$path)
+        $back=$conv::LoadMechanismFromXML($load.Schema,$folder,$true).GetAwaiter().GetResult()
+        if ($back.Count -ne 1 -or $back[0].Nodes.Count -ne 7 -or $back[0].AxesCount -ne 6) {throw 'count'}
+        $seen=@{}
+        $matrices=@{}
+        foreach ($node in $back[0].Nodes) {
+            $seen.Add($node.Name,$true)
+            $orig=@($machine.Nodes | Where-Object Name -CEQ $node.Name)
+            if ($orig.Count -ne 1) {throw 'name'}
+            $ref=$orig[0]
+            $parent=$node.GetIncomingConnectionPlace($true).Connection.Parent.Owner
+            if ($parent.Name -cne $ref.GetIncomingConnectionPlace($true).Connection.Parent.Owner.Name -or
+                $node.GetIncomingConnectionType() -ne $ref.GetIncomingConnectionType() -or
+                $node.AxisParameters.Address -cne $ref.AxisParameters.Address) {throw 'joint'}
+            foreach ($r in 0..3) {foreach ($c in 0..3) {
+                if ($node.Location.MatrixD[$r,$c] -ne $ref.Location.MatrixD[$r,$c]) {throw 'joint pose'}
+            }}
+            $key=if ($nodes.ContainsKey($node.Name)) {$node.Name} else {$node.AxisParameters.Address}
+            if (!$key -or !$nodes.ContainsKey($key)) {
+                if ($node.VisualModel.FileName) {throw 'extra image'}
+                continue
+            }
+            if ($key -ne 'X' -and ($node.AxisParameters.Address -or
+                $node.GetIncomingConnectionType() -ne 'Fixed' -or $parent.AxisParameters.Address -cne 'X')) {
+                throw 'unexpected fixed node'
+            }
+            $target=Join-Path $folder "Images/$key.osd"
+            if ($node.VisualModel.FileName -cne $target) {throw 'nonlocal reference'}
+            $pose=[Assets.Scripts.Model.OSD.OSDReader]::GetMatrixFromOSD($target)
+            $values=foreach ($r in 0..3) {foreach ($c in 0..3) {$pose[$r,$c]}}
+            $matrices.Add($key,$values)
+        }
+        if ($matrices.Count -ne 3 -or $locks.Count -ne 4) {throw 'missing file'}
+        $matrices | ConvertTo-Json -Compress
+    } finally {
+        foreach ($handle in $locks) {$handle.Dispose()}
+    }
+    return
 }
 
 # Pin the exact bytes for each occurrence before creating any draft directory.
