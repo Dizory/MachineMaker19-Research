@@ -4,6 +4,8 @@ import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
+from uuid import UUID
+import xml.etree.ElementTree as ET
 
 from test_osd_pose import DELTA, expected as posed_fixture
 from verify_layout import compare
@@ -16,6 +18,75 @@ from verify_swiss_osd_package import ASSEMBLY_TO_X1, BRANCHES, PARENTS, call, fi
 
 PREVIEW = "preview_swiss_osd_package"
 DRAFT = "create_swiss_osd_draft"
+
+
+def check_kinematic_chains(xml_bytes, chains):
+    machine, = ET.fromstring(xml_bytes).findall("./SCType[@Type='SwissLathe2ChannelTemplate']")
+    turn_base = "Schema/AxisY1/AxisX1"
+    turn = f"{turn_base}/ODTools/ODTurnToolsBlock"
+    axial = f"{turn_base}/AxisB/AxialBlock/AxialBlockNode/MainAxialTools"
+    paths = {
+        "lathe7": (turn, "LatheTools"),
+        "axial11": (axial, "AxialTools"),
+        "mainSpindle": ("Schema/AxisZ1/AxisC1/MainSpindle", None),
+        "subSpindle": ("Schema/AxisX2/AxisZ2/AxisC2/SubSpindle", None),
+    }
+    compare(set(paths), set(chains))
+    # Static reference for this Type A fixture, in the base frame at home.
+    directions = {
+        "Y1": (0, 1, 0), "X1": (1, 0, 0), "B": (1, 0, 0), "X2": (0, 1, 0),
+        "Z1": (0, 0, -1), "Z2": (0, 0, -1), "C1": (0, 0, 1), "C2": (0, 0, -1),
+    }
+    omitted = {"ODTools", "AxialBlock", "AxialBlockNode"}
+    guids = {}
+    for name, (xml_path, tool_group) in paths.items():
+        require(machine.find(xml_path) is not None, f"{name}: missing XML path {xml_path}")
+        expected = []
+        node_path = []
+        for tag in xml_path.split("/"):
+            node_path.append(tag)
+            if tag in omitted:
+                continue
+            axis = tag.removeprefix("Axis") if tag.startswith("Axis") else None
+            role = "Base" if tag == "Schema" else axis or tag
+            connection = "Unset" if role == "Base" else "Fixed"
+            if axis is not None:
+                connection = "Rotary" if axis in {"B", "C1", "C2"} else "Linear"
+            expected.append(("/".join(node_path), dict(
+                role=role, axis=axis, connection=connection, holderNumber=None)))
+        if tool_group is not None:
+            tool = machine.find(f"MachineDimensions/{tool_group}/Tool1")
+            number = int(tool.find("N").attrib["DefaultValue"])
+            expected.append((f"{xml_path}/Tool1", dict(
+                role="ToolHolder", axis=None, connection="Fixed", holderNumber=number)))
+
+        chain = chains[name]
+        require(isinstance(chain, list) and len(chain) == len(expected), f"{name}: wrong chain length")
+        for node, (path, fields) in zip(chain, expected, strict=True):
+            compare(fields, {key: value for key, value in node.items() if key not in ("guid", "joint")},
+                    f"kinematicChains.{name}:{path}")
+            joint = node["joint"]
+            if fields["axis"] is None:
+                require(joint is None, f"{path}: unexpected joint")
+            else:
+                state = machine.find(f"MachineStateParameters/Axis{fields['axis']}Pos")
+                for key, tag in (("min", "Min"), ("max", "Max"), ("home", "InitialValue")):
+                    check_number(joint[key], float(state.find(tag).attrib["DefaultValue"]), f"{path}.{key}")
+                design = state.find("DesignTimeValue")
+                check_number(joint["design"], float(design.attrib["DefaultValue"]) if design is not None else 0,
+                             f"{path}.design")
+                compare("deg" if fields["connection"] == "Rotary" else "mm", joint["units"])
+                compare(True, joint["limitsEnabled"])
+                compare(fields["axis"] == "C2", joint["inverted"])
+                check_number(joint["scale"], 1, f"{path}.scale")
+                for actual, expected_value in zip(joint["directionInBaseAtHome"], directions[fields["axis"]], strict=True):
+                    check_number(actual, expected_value, f"{path}.directionInBaseAtHome")
+                if fields["axis"] == "B":
+                    compare(state.find("AxisControl").attrib["DefaultValue"], joint["control"])
+            guid = UUID(node["guid"])
+            require(guid.int != 0, f"{name}: empty GUID at {path}")
+            require(guids.setdefault(path, guid) == guid, f"{name}: inconsistent GUID at {path}")
+    require(len(set(guids.values())) == len(guids), "Different kinematic nodes share a GUID")
 
 
 def verify(server, installation, scratch):
@@ -81,10 +152,14 @@ def verify(server, installation, scratch):
                  holderReadback=HOLDER_READBACK, restoredBlockEnabled=dict(x1Turn=False, bTools1=False),
                  editorVersionStatus="written", editorVerified=False, camVerified=False,
                  motionChecked=False, chChecked=False),
-            {key: value for key, value in result.items() if key not in ("images", "inventory")})
-    check_xml(xml, setup_value, version, result["guid"], set())
+            {key: value for key, value in result.items() if key not in ("images", "inventory", "kinematicChains")})
 
     files = {xml.name: xml.read_bytes()}
+    xml_entries = [entry for entry in result["inventory"]["files"] if entry["path"] == xml.name]
+    require(len(xml_entries) == 1 and xml_entries[0]["sha256"] == sha256(files[xml.name]).hexdigest(),
+            "Draft XML digest mismatch")
+    check_kinematic_chains(files[xml.name], result["kinematicChains"])
+    check_xml(xml, setup_value, version, result["guid"], set())
     for row, placement, node, branch, parent in zip(
         result["images"], preview["placements"], nodes, BRANCHES, PARENTS, strict=True
     ):
