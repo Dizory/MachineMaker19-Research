@@ -1046,6 +1046,22 @@ python -B -m unittest discover -s tools -p "test_reference_layout.py"
 
 Если уже сдвинутые данные ошибочно подписаны как исходные и независимого образца нет, одна проверка матрицы такую ошибку не обнаружит. check_milling_export в 7112915 принимает корректно составленный план изображений без проверки нового начала координат. Запись этого вложенного примера с новыми точками через MCP пока не проверялась.
 
+### Расчёт исходных точек в C#
+
+В [AssemblyTools.LocalizeAssembly](https://github.com/Dizory/MachineMakerMcp/blob/872d46042ed6a262050c85e91e638f5c4c53ffb9/src/MachineMakerMcp/AssemblyTools.cs) добавлен внутренний расчёт для проверенной схемы Z/YX. Он получает назначения в порядке манифеста, обе точки и исходные позы. Возвращает постоянный перенос AxisY и локальные матрицы изображений. Изменение дерева и запись в этот шаг не входят.
+
+[Тесты](https://github.com/Dizory/MachineMakerMcp/blob/872d46042ed6a262050c85e91e638f5c4c53ffb9/tests/MachineMakerMcp.Tests/MillingReferenceTests.cs) воспроизводят обе пары и все восемь назначений из вложенного примера. Неверный формат referencePoints и переполнение при вычитании дают REFERENCE_FORMAT. Для поз сохранены проверки frame, единиц, жёсткости матриц и полноты назначений. Если переданы локальные матрицы, сравнение идёт по nodeId без округления. Проверены конфликт при изменении одного значения на ближайшее представимое число double, другая ориентация, старый сдвиг Z и повторный пересчёт.
+
+В 872d460 на 19.11.0 и 20.4.1 прошли по 57 тестов Release. Для проверки прежнего интерфейса после выделения общей функции разбора поз выполнили три команды.
+
+```powershell
+python -B tools/verify_reference_layout.py $server $installation
+python -B tools/verify_base_points.py $server $installation $camExe --localize
+python -B tools/verify_nested_layout.py $server $installation $camExe
+```
+
+Для старого режима Base совпали 96 элементов матриц и 10 отказов на каждой версии. В прежнем вложенном черновике сохранились восемь изображений, включая пустую X, и пять Fixed. По 252 координатам вершин ошибка меньше 4 × 10⁻¹⁵ мм. Новые точки через stdio пока не принимаются.
+
 ### Версия редактора в новом черновике
 
 [Андрей (anzory) сообщил](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7696546582), что MachineMaker 20.0.1.7 не открыл его учебную схему без MachineMakerVersion при корректной сумме и открыл копию с меткой версии. У [fixed-x-mcp20](fixed-x-mcp20) и [card-selective20](card-selective20) этой метки нет. В [worker 766ac2d](https://github.com/Dizory/MachineMakerMcp/blob/766ac2d1022a206a64085dc4e43c6ced023bbdf5/src/MachineMakerMcp/MillingWorker.cs#L177) вызовы SaveMillingMachine и SaveToPath сами по себе её не создают.
