@@ -13,7 +13,7 @@ from verify_step_nested import check_tree, identify, step_assembly
 from verify_step_reorder import Case, mismatch
 
 
-def verify(send, version, order, cad):
+def verify(send, version, order, cad, *, manifest_pin=None):
     path, data, report = read_export(cad, 4)
     expected_nodes, expected_mesh = {"19": (10, (12, 0)), "20": (14, (24, 28))}[version]
     nodes = data["nodes"]
@@ -35,7 +35,7 @@ def verify(send, version, order, cad):
         raise ValueError(f"Different Twin occurrences in {order}: {labels}")
     rows = check_tree(nodes, labels)
     inspect_exchange(send, path, data)
-    args = inspect_layout(send, path, rows, fixed=True)
+    args = inspect_layout(send, path, rows, fixed=True, manifest_pin=manifest_pin)
     print(version, order, len(nodes), "nodes", list(labels.values()), expected_mesh, "logs", len(report["logs"]))
     return Case(path, args["layout"]["manifestSha256"], nodes, labels, hashes, rows), args
 

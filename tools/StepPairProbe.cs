@@ -12,6 +12,16 @@ internal static class StepPairProbe
     private const string TwinDC = "4c2e763240e47b81ec93aa621cd5a10544b3a0da5eac1bced3114508ffd57a54";
     private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
+    internal static bool IsTwin(string digest) => digest is TwinCD or TwinDC;
+    internal static (int Models, int Nodes) Shape(string version, bool twin) => (version, twin) switch
+    {
+        ("19", false) => (2, 4),
+        ("20", false) => (2, 6),
+        ("19", true) => (4, 10),
+        ("20", true) => (4, 14),
+        _ => throw new InvalidDataException("Unknown build")
+    };
+
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate void Start(int tolerance);
     [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Unicode)]
@@ -196,7 +206,7 @@ internal static class StepPairProbe
             bool twin = args.Length == 2;
             var source = new FileInfo(input);
             if (source.Length != (twin ? 4998 : 3757) ||
-                (twin ? Digest(Read(source)) is not (TwinCD or TwinDC) : Digest(Read(source)) != PairDigest))
+                (twin ? !IsTwin(Digest(Read(source))) : Digest(Read(source)) != PairDigest))
                 throw new InvalidDataException("Expected private pair fixture");
 #if PAIR_TEST
             // Only compiled by the temporary controls project. Never load a converter in replay mode.
@@ -211,8 +221,8 @@ internal static class StepPairProbe
                 throw new InvalidDataException("Expected private pair fixture");
             string output = Directory.CreateDirectory(Path.Combine(folder, "export")).FullName;
             ConvertPair(args[0], input, output);
-            int nodeCount = twin ? (args[0] == "19" ? 10 : 14) : (args[0] == "19" ? 4 : 6);
-            Manifest(folder, output, twin ? 4 : 2, nodeCount);
+            var shape = Shape(args[0], twin);
+            Manifest(folder, output, shape.Models, shape.Nodes);
             return 0;
         }
         catch (Exception e)

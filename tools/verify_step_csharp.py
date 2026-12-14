@@ -94,10 +94,10 @@ def inspect_exchange(send, path, data):
                 raise ValueError(f"Different MCP mesh count for {key}")
 
 
-def inspect_layout(send, path, rows, *, fixed=False):
+def inspect_layout(send, path, rows, *, fixed=False, manifest_pin=None):
     layout = dict(nodes=load(EXAMPLE / "nested-job.json")["layout"]["nodes"],
                   bindings=[dict(nodeId=r["nodeId"], target=r["target"]) for r in reversed(rows)],
-                  manifestSha256=sha256(path.read_bytes()).hexdigest())
+                  manifestSha256=sha256(path.read_bytes()).hexdigest() if manifest_pin is None else manifest_pin)
     args = dict(path=str(path), layout=layout)
     if call(send, "preview_machine_layout", args)["assignments"] != rows:
         raise ValueError("Incorrect preview")
@@ -115,7 +115,7 @@ def inspect_layout(send, path, rows, *, fixed=False):
     return args
 
 
-def verify(server, version, cad):
+def verify(server, version, cad, *, manifest_pin=None):
     before = snapshot(cad.parent)
     path, data, report = read_export(cad, 2)
     out = path.parent
@@ -133,7 +133,7 @@ def verify(server, version, cad):
     with stdio_session(server, installation, timeout=60) as send:
         inspect_exchange(send, path, data)
         rows = [dict(nodeId=n["id"], target=t, model=n["model"]) for n, t in zip(nodes, "XZ", strict=True)]
-        args = inspect_layout(send, path, rows)
+        args = inspect_layout(send, path, rows, manifest_pin=manifest_pin)
         wrong = dict(args["layout"], manifestSha256=sha256(cad.read_bytes()).hexdigest())
         call(send, "preview_machine_layout", dict(args, layout=wrong), "LAYOUT_MANIFEST_MISMATCH")
     if before != snapshot(cad.parent):

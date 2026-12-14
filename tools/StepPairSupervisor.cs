@@ -1,4 +1,4 @@
-// Research-only supervisor for the pinned Pair. The caller owns a fresh temporary directory.
+// Research-only supervisor for pinned Pair and Twin samples in a fresh temporary directory.
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
@@ -14,11 +14,13 @@ internal static class StepPairSupervisor
         if (expected != null && !Regex.IsMatch(expected, @"\A[0-9a-f]{64}\z"))
             throw new InvalidDataException("STEP_DIGEST_FORMAT");
         var file = new FileInfo(path);
-        if (file.Length != 3757) throw new InvalidDataException("STEP_FIXTURE_REQUIRED");
+        if (file.Length != 3757 && (expected == null || file.Length != 4998))
+            throw new InvalidDataException("STEP_FIXTURE_REQUIRED");
         var data = StepPairProbe.Read(file);
         string actual = Digest(data);
         if (expected != null && expected != actual) throw new InvalidDataException("STEP_DIGEST_MISMATCH");
-        if (actual != StepPairProbe.PairDigest) throw new InvalidDataException("STEP_FIXTURE_REQUIRED");
+        if (data.Length == 3757 ? actual != StepPairProbe.PairDigest : !StepPairProbe.IsTwin(actual))
+            throw new InvalidDataException("STEP_FIXTURE_REQUIRED");
         return data;
     }
 
@@ -116,7 +118,7 @@ internal static class StepPairSupervisor
             File.WriteAllBytes(cad, input);
 #if PAIR_SUPERVISOR_TEST
             // Seed only the mock worker with a complete result from our first successful run.
-            if (mode != "native" && !mode.StartsWith("log-", StringComparison.Ordinal))
+            if (mode is not ("native" or "twin") && !mode.StartsWith("log-", StringComparison.Ordinal))
             {
                 Directory.CreateDirectory(output);
                 foreach (var path in Directory.GetFiles(Path.Combine(root, "first", "export")))
@@ -133,15 +135,18 @@ internal static class StepPairSupervisor
                 }
             }
 #endif
+            // Load rejects an existing read handle. Only pass a private snapshot to the child.
+            Source(cad, Digest(input));
             await Execute(job, scratch, version, mode, token);
             foreach (string dir in new[] { job, output, scratch })
                 if (File.GetAttributes(dir).HasFlag(FileAttributes.ReparsePoint)) throw new IOException("Link");
-            Source(cad);
+            Source(cad, Digest(input));
             string manifest = Path.Combine(output, "pair.mm.json");
             string held = Path.Combine(scratch, "candidate");
             File.Move(manifest, held);
             byte[] candidate = StepPairProbe.Read(new FileInfo(held));
-            byte[] rebuilt = StepPairProbe.BuildManifest(job, output, 2, version == "19" ? 4 : 6);
+            var shape = StepPairProbe.Shape(version, mode == "twin");
+            byte[] rebuilt = StepPairProbe.BuildManifest(job, output, shape.Models, shape.Nodes);
             if (!candidate.AsSpan().SequenceEqual(rebuilt)) throw new InvalidDataException("Manifest mismatch");
             string result = Summary(Path.Combine(root, destination, "export", "pair.mm.json"), input, candidate);
             File.Move(held, manifest);
@@ -235,8 +240,11 @@ internal static class StepPairSupervisor
     {
         if (!OperatingSystem.IsWindows()) return 2;
         if (args is ["--child", "19" or "20", "native"]) return StepPairProbe.Main([args[1]]);
+        if (args is ["--child", "19" or "20", "twin"]) return StepPairProbe.Main([args[1], "twin"]);
         string mode = "native";
 #if PAIR_SUPERVISOR_TEST
+        bool pause = args is ["--import", "19" or "20", _, "pause"];
+        if (pause) args = args[..3];
         if (args is ["--child", "19" or "20", "log-one" or "log-limit" or "log-over"])
             return WithLog(args[1], args[2]);
         if (args is ["--child", "19" or "20", _]) return Simulate(args[2]);
@@ -253,8 +261,19 @@ internal static class StepPairSupervisor
         string source = Path.Combine(root, "pair.step");
         if (Directory.EnumerateFileSystemEntries(root).Count() != 1) return 2;
         byte[] input = Source(source, import ? args[2] : null);
+        if (import && StepPairProbe.IsTwin(args[2]))
+        {
+            if (mode != "native") return 2; // The generated log controls are Pair-only.
+            mode = "twin";
+        }
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(150));
 #if PAIR_SUPERVISOR_TEST
+        if (pause)
+        {
+            Console.Error.WriteLine("Snapshot ready");
+            Console.Error.Flush();
+            if (await Task.Run(Console.ReadLine).WaitAsync(TimeSpan.FromSeconds(15)) != "continue") return 2;
+        }
         if (!import) await Controls(root, version, input, deadline.Token);
 #endif
         string result = await Run(root, version, input, mode, "ready", deadline.Token);

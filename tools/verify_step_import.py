@@ -7,6 +7,8 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
+from assembly_exchange import manifest
+from audit_assembly import audit_tree, model_path
 from verify_step_csharp import EXAMPLE, step_assembly, verify
 from verify_layout import load, stdio_session
 from verify_step_fixed_pin import call
@@ -20,7 +22,7 @@ def summary_object(pairs):
     return fields
 
 
-def verify_response(stdout, cad, version, count=0):
+def verify_response(stdout, cad, version, count=0, *, twin=False):
     if len(stdout) > 4096:
         raise ValueError(f"STEP import response is {len(stdout)} bytes")
     summary = json.loads(stdout.decode("utf-8"), object_pairs_hook=summary_object)
@@ -31,8 +33,8 @@ def verify_response(stdout, cad, version, count=0):
         "sourceSha256": sha256(cad.read_bytes()).hexdigest(),
         "temporary": True,
         "units": "unknown",
-        "nodeCount": {"19": 4, "20": 6}[version],
-        "modelCount": 2,
+        "nodeCount": ({"19": 10, "20": 14} if twin else {"19": 4, "20": 6})[version],
+        "modelCount": 4 if twin else 2,
         "diagnosticCount": count,
         "geometryChecked": False,
     }
@@ -107,7 +109,52 @@ def exercise(server, parent, version, name, source, digest, error=None, log=None
             verify_diagnostics(server, summary, count)
             print(version, log, count, "diagnostics, response bytes", len(result.stdout))
         else:
-            verify(server, version, imported)
+            verify(server, version, imported, manifest_pin=summary["manifestSha256"])
+        return summary
+
+
+def check_snapshot(parent, root, version, source, digest, changed):
+    # Switch the caller's file after the parent has verified and buffered the Pair.
+    job = root / ("snapshot-" + version)
+    scratch = root / ("tmp-" + version)
+    job.mkdir()
+    scratch.mkdir()
+    cad = job / "pair.step"
+    cad.write_bytes(source)
+    env = dict(os.environ, TEMP=str(scratch), TMP=str(scratch), TMPDIR=str(scratch))
+    with subprocess.Popen(["dotnet", parent, "--import", version, digest, "pause"],
+                          cwd=job, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as proc:
+        if proc.stderr.readline().strip() != b"Snapshot ready":
+            raise ValueError("Missing signal after digest check")
+        cad.write_bytes(changed)
+        out, err = proc.communicate(b"continue\n", timeout=180)
+        if proc.returncode or err:
+            raise ValueError((proc.returncode, err[-300:]))
+    imported = job / "ready" / "pair.step"
+    if cad.read_bytes() != changed or imported.read_bytes() != source or any(scratch.iterdir()):
+        raise ValueError("Unexpected STEP snapshot")
+    response = verify_response(out, imported, version)
+    print(version, "source changed after snapshot, original digest preserved")
+    return response
+
+
+def check_missing(server, root):
+    # @anzory's separate exchange control (Research #1, 7700940357). No native conversion.
+    tree = root / "missing.json"
+    tree.write_text(json.dumps(dict(Name="root", Items=[dict(Name=n, Model="absent.OSD")
+                                                        for n in ("A", "B")])), encoding="utf-8")
+    report = dict(nodes=[], logs=[], errors=[], ch=[])
+    data = manifest(tree, report, audit_tree(tree, report), model_path)
+    path = root / "missing.mm.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with stdio_session(server, timeout=60) as send:
+        result = call(send, "inspect_assembly", dict(path=str(path)))
+    if (result["complete"] or result["nodes"] != data["nodes"] or len(result["nodes"]) != 3
+            or [m["path"] for m in result["models"]] != ["absent.OSD"]
+            or result["diagnostics"] != [dict(code="missing_osd", line=None)] * 2):
+        raise ValueError("Expected root, two references, one missing model and two diagnostics")
+    print("Repeated missing model: 3 nodes, 1 model, 2 diagnostics")
 
 
 def main(server):
@@ -129,9 +176,13 @@ def main(server):
         parent = build(Path(temp).resolve() / "build", False)
         for name, fixture, supplied_digest, error in rejections:
             exercise(server, parent, "19", name, fixture, supplied_digest, error)
-        for version in ("19", "20"):
-            exercise(server, parent, version, f"Pair {version}", source, digest)
+        first = {v: exercise(server, parent, v, f"Pair {v}", source, digest) for v in ("19", "20")}
         controls = build(Path(temp).resolve() / "controls", True)
+        check_missing(server, Path(temp).resolve())
+        for version in ("19", "20"):
+            second = check_snapshot(controls, Path(temp).resolve(), version, source, digest, changed)
+            print(version, "same STEP, different manifest digest",
+                  first[version]["manifestSha256"] != second["manifestSha256"])
         for log in ("log-one", "log-limit", "log-over"):
             exercise(server, controls, "19", log, source, digest, log=log)
 
