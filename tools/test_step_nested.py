@@ -5,6 +5,7 @@ import unittest
 from verify_base_points import tetrahedron
 from verify_milling_worker import IDENTITY
 from verify_step_nested import POINTS, check_tree, controls, identify, parent_point, step_assembly, transform
+from verify_step_reorder import mismatch
 
 
 def sample(points):
@@ -19,6 +20,29 @@ class StepNestedTests(unittest.TestCase):
         self.assertEqual(data.count(b"=FACETED_BREP("), 1)
         self.assertEqual(data.count(b"=PRODUCT("), 3)
         self.assertEqual(data.count(b"=NEXT_ASSEMBLY_USAGE_OCCURRENCE("), 4)
+
+    def test_only_root_occurrence_links_reordered(self):
+        before = step_assembly(nested=True)
+        after = step_assembly(nested=True, reverse_root=True)
+        self.assertEqual(sha256(after).hexdigest(), "4c2e763240e47b81ec93aa621cd5a10544b3a0da5eac1bced3114508ffd57a54")
+        changes = [(a.split(b"=", 1)[1], b.split(b"=", 1)[1])
+                   for a, b in zip(before.splitlines(), after.splitlines(), strict=True) if a != b]
+        self.assertEqual(len(changes), 4)
+        self.assertEqual(changes[0], changes[2][::-1])
+        self.assertEqual(changes[1], changes[3][::-1])
+        self.assertTrue(changes[0][0].startswith(b"NEXT_ASSEMBLY_USAGE_OCCURRENCE('C'"))
+        self.assertTrue(changes[1][0].startswith(b"ITEM_DEFINED_TRANSFORMATION("))
+        with self.assertRaises(ValueError):
+            step_assembly(reverse_root=True)
+
+    def test_valid_paths_can_refer_to_other_instances(self):
+        rows = [dict(nodeId=i, target=t) for i, t in enumerate("XXZZ")]
+        self.assertEqual(mismatch(dict(enumerate(("CA", "CB", "DA", "DB"))), rows), {})
+        labels = dict(enumerate(("DA", "DB", "CA", "CB")))
+        self.assertEqual(mismatch(labels, rows), {"CA": ("Z", "X"), "CB": ("Z", "X"),
+                                                  "DA": ("X", "Z"), "DB": ("X", "Z")})
+        with self.assertRaises(ValueError):
+            mismatch(labels, rows[:-1])
 
     def test_composed_and_reversed(self):
         corners = {"DB": (-94, 76, 24), "CB": (86, -41, 69), "CA": (111, -28, 58), "DA": (-69, 87, 37)}

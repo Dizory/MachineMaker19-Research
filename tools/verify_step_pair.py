@@ -54,9 +54,9 @@ def geometry(data, index):
     return len(surface), len(lines), len(set(surface)), body
 
 
-def export_meshes(installation, root, unit, *, nested=False):
+def export_meshes(installation, root, unit, *, nested=False, reverse_root=False):
     source = root / "pair.step"
-    generated = step_assembly(unit, nested=nested)
+    generated = step_assembly(unit, nested=nested, reverse_root=reverse_root)
     count = 4 if nested else 2
     with source.open("xb") as f:
         f.write(generated)

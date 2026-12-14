@@ -6,7 +6,9 @@ POINTS = ((1, 2, 3), (6, 2, 3), (1, 9, 3), (1, 2, 14))
 FACES = ((0, 2, 1), (0, 1, 3), (0, 3, 2), (1, 2, 3))
 
 
-def step_assembly(unit="mm", *, nested=False):
+def step_assembly(unit="mm", *, nested=False, reverse_root=False):
+    if reverse_root and not nested:
+        raise ValueError("Reordering C and D requires the nested fixture")
     prefix = {"mm": ".MILLI.", "cm": ".CENTI.", "m": "$"}[unit]
     records = []
 
@@ -82,7 +84,8 @@ def step_assembly(unit="mm", *, nested=False):
         d = axis(point((-80, 120, 15)), z=(0, -1, 0))
         top = add(f"SHAPE_REPRESENTATION('',({origin},{c},{d}),{ctx})")
         add(f"SHAPE_DEFINITION_REPRESENTATION({root_shape},{top})")
-        for label, placement in (("C", c), ("D", d)):
+        children = (("C", c), ("D", d))
+        for label, placement in (children[::-1] if reverse_root else children):
             occurrence(label, placement, root, group, top, assembly)
     return ("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('MM09 synthetic pair'),'2;1');\n"
             "FILE_NAME('pair.step','2026-12-14T00:00:00',('MM09'),('MM09'),'MM09','MM09','');\n"
