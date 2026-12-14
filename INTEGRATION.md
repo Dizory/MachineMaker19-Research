@@ -29,6 +29,16 @@
 | MM-09 · [От нуля до двух назначений](contracts/layout/README.md#от-нуля-до-двух-назначений) | Все 11 вариантов на 19 и 20. Подтверждены отказ для пустой сборки и запись остальных десяти. Пройдены 29 тестов Python | Сверены [четыре граничных примера Андрея](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7691755735). Добавлен [способ сохранить проверенные копии для CAM](contracts/layout/README.md#копии-для-независимой-проверки-в-cam) |
 | MM-09 · [Содержимое черновика](contracts/layout/README.md#проверка-содержимого-в-самом-mcp) | [MachineMakerMcp 6874df2](https://github.com/Dizory/MachineMakerMcp/commit/6874df230981259de3c20fb24be81b948a6520cd) проверяет SHA-256 без команды матрицы и позу отдельно. На каждой установке 13 успешных записей и 4 отказа для дубликатов матрицы | Воспроизведены [дополнительные примеры CLI](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7691890298). На 19 и 20 прошли по 26 тестов Release и 15 проверок входов через stdio. Прошли 29 тестов Python |
 
+## MM-10 · Сменное оборудование
+
+По [предложению Андрея](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7710101899) [берём чтение ветви и привязок](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7710151932) на примере SINO SVB1160 с CNC320R. Андрей взял независимую проверку XML и сравнение точек в CAM 20. Сценарий снятия модуля и выбора между одноимёнными выходами предложен Доту. Ждём его подтверждения.
+
+В поставках 19.11.0 и 20.4.1 файл `Machines/Schemas/Milling/4-axis/SINO SVB1160/SINO SVB1160.xml` занимает 10 706 байт. SHA-256 в обеих версиях равен `ac60782147f4b4b27e1be7a6bc6e314e48aa7eae9cc99cdc0375f04d0a5dfd71`. Локально сверены только путь, длина и хеш. Для дальнейшего опыта раздельно фиксируем пути обоих Workpiece, матрицу крепления, TransformData и матрицу MachineCore. Правило сложения переносов пока не установлено.
+
+## MM-09 · [Размеры и рёбра вхождений STEP](contracts/layout/README.md#размеры-и-рёбра-вхождений-step)
+
+[MachineMakerMcp 2d88771](https://github.com/Dizory/MachineMakerMcp/commit/2d88771433352bb6d90390f0143234d86824f4fc) добавляет `inspect_step_facet_metrics`. До записи OSD можно проверить габариты, площадь, ориентацию рёбер и знаковый объём каждой копии детали. Через stdio проверены шесть сборок и два отказа без установки MachineMaker. У призмы без крышки и у призмы с перевёрнутой крышкой объём отсутствует. Прошли 701 тест .NET в каждой из двух конфигураций и 137 тестов Python. Загрузка моделей в CAM и движения здесь не проверялись.
+
 ## MM-09 · [Четырёхугольные грани STEP](contracts/layout/README.md#четырёхугольные-грани-step)
 
 В [MachineMakerMcp d8048e0](https://github.com/Dizory/MachineMakerMcp/commit/d8048e07df91b7ca4d90885e92b94eeb374964dc) поддержаны плоские выпуклые четырёхугольники POLY_LOOP. На двух вхождениях нашей [призмы](contracts/layout/prism-pair.step) получено 16 треугольников, на двух вхождениях [бруска Андрея](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7709932778) — 24. На 19.11.0 и 20.4.1 сверены координаты и байты OSD, прямые привязки и дочерний Fixed. Скрещённая грань №42 даёт `STEP_FACET_PLANE` до создания комплекта.
