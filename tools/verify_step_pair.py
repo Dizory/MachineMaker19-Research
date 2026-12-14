@@ -19,7 +19,7 @@ def transform(point, index):
     return (x + 10, y + 20, z + 30) if index == 0 else (-y - 12, x + 8, z + 41)
 
 
-def geometry(data, index):
+def primitives(data):
     if split_pose(data)[1] != IDENTITY:
         raise ValueError("Expected an explicit identity Matrix")
     surface, lines, boxes = [], [], []
@@ -40,18 +40,25 @@ def geometry(data, index):
             boxes.append((pos, end))
         pos = end
     (start, end), = boxes
+    return surface, lines, data[:start] + data[end:]
+
+
+def geometry(data, index):
+    surface, lines, body = primitives(data)
     corners = {transform(p, index) for p in POINTS}
     samples = corners | {tuple((x+y)/2 for x, y in zip(a, b)) for a in corners for b in corners}
     if not corners.issubset(surface) or not set(surface + lines).issubset(samples):
         raise ValueError("Unexpected placement, scale or additional vertex")
     if any(transform(p, index) in surface for p in corners):
         raise ValueError("Double placement could not be distinguished")
-    return len(surface), len(lines), len(set(surface)), data[:start] + data[end:]
+    return len(surface), len(lines), len(set(surface)), body
 
 
-def export(installation, root):
+def export_meshes(installation, root, unit):
     source = root / "pair.step"
-    source.write_bytes(step_assembly())
+    generated = step_assembly(unit)
+    with source.open("xb") as f:
+        f.write(generated)
     tool = Path(__file__).with_name("audit_assembly.py").resolve()
     result = subprocess.run([sys.executable, "-B", str(tool), str(source), "--export", "--exchange",
                              "--machine-maker", str(installation)], cwd=root, capture_output=True, timeout=90,
@@ -60,7 +67,7 @@ def export(installation, root):
         raise ValueError(f"Synthetic STEP export failed ({result.returncode})")
     report = json.loads(result.stdout)
     manifest = Path(report["exchange_path"]).resolve(strict=True)
-    if not manifest.is_relative_to(root) or source.read_bytes() != step_assembly():
+    if not manifest.is_relative_to(root) or source.read_bytes() != generated:
         raise ValueError("Unexpected export path or changed input")
     doc = json.loads(manifest.read_bytes())
     if (doc["units"] != "unknown" or report["errors"] or doc["diagnostics"] or len(doc["models"]) != 2
@@ -71,7 +78,7 @@ def export(installation, root):
     if len(meshes) != 2 or {n["model"] for n in meshes} != set(models):
         raise ValueError("Expected two independent OSD references")
     results = []
-    for index, node in enumerate(meshes):
+    for node in meshes:
         model = models[node["model"]]
         osd = (manifest.parent / model["path"]).resolve(strict=True)
         if not osd.is_relative_to(manifest.parent):
@@ -79,9 +86,15 @@ def export(installation, root):
         data = osd.read_bytes()
         if sha256(data).hexdigest() != model["sha256"] or model["ch"] != "not_requested":
             raise ValueError("Unexpected OSD digest or CH")
-        counts = geometry(data, index)
-        results.append((node["id"], node["name"], len(data), *counts, model["sha256"]))
-    return len(doc["nodes"]), results, manifest, report
+        results.append((node["id"], node["name"], data, model["sha256"]))
+    return doc["nodes"], results, manifest, report
+
+
+def export(installation, root):
+    nodes, meshes, manifest, report = export_meshes(installation, root, "mm")
+    results = [(node, name, len(data), *geometry(data, i), digest)
+               for i, (node, name, data, digest) in enumerate(meshes)]
+    return len(nodes), results, manifest, report
 
 
 def verify(installation):

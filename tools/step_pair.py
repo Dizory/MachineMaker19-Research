@@ -6,7 +6,8 @@ POINTS = ((1, 2, 3), (6, 2, 3), (1, 9, 3), (1, 2, 14))
 FACES = ((0, 2, 1), (0, 1, 3), (0, 3, 2), (1, 2, 3))
 
 
-def step_assembly():
+def step_assembly(unit="mm"):
+    prefix = {"mm": ".MILLI.", "cm": ".CENTI.", "m": "$"}[unit]
     records = []
 
     def add(text):
@@ -37,12 +38,12 @@ def step_assembly():
     add(f"APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,{app})")
     context = add(f"PRODUCT_CONTEXT('',{app},'mechanical')")
     design = add(f"PRODUCT_DEFINITION_CONTEXT('part definition',{app},'design')")
-    mm = add("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.))")
+    length = add(f"(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT({prefix},.METRE.))")
     rad = add("(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.))")
     sr = add("(NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT())")
-    tolerance = add(f"UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-6),{mm},'distance_accuracy_value','')")
+    tolerance = add(f"UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-6),{length},'distance_accuracy_value','')")
     ctx = add(f"(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT(({tolerance})) "
-              f"GLOBAL_UNIT_ASSIGNED_CONTEXT(({mm},{rad},{sr})) REPRESENTATION_CONTEXT('','3D'))")
+              f"GLOBAL_UNIT_ASSIGNED_CONTEXT(({length},{rad},{sr})) REPRESENTATION_CONTEXT('','3D'))")
     group, assembly_shape = product("Pair")
     component, part_shape = product("Wedge")
     origin = axis(point((0, 0, 0)))
