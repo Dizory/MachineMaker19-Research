@@ -278,6 +278,9 @@ if ($ReadTransferred) {
                     if ($values[$i] -ne [double]$expected) {throw "unexpected frame $key at $i"}
                 }
             }
+            if ($job.id -ceq 'MM_772a45664eec40bfb518478b5682f5f9') {
+                & "$PSScriptRoot/Test-ReferenceCollection.ps1"
+            }
         }
         $matrices | ConvertTo-Json -Compress
     } finally {
