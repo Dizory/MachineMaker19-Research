@@ -7,7 +7,7 @@ using System.Text.RegularExpressions;
 
 internal static class StepPairProbe
 {
-    private const string PairDigest = "ba441a7c8096fdaf5e0a82a1860688ba11be547af091eb50131e10b2ef5db2e0";
+    internal const string PairDigest = "ba441a7c8096fdaf5e0a82a1860688ba11be547af091eb50131e10b2ef5db2e0";
     private const string TwinCD = "8bae99c6ddae43a9904cf45b4a56e4a44ee44e2850f580bfe159c07ef1dff4fa";
     private const string TwinDC = "4c2e763240e47b81ec93aa621cd5a10544b3a0da5eac1bced3114508ffd57a54";
     private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
@@ -71,7 +71,7 @@ internal static class StepPairProbe
     private static extern bool GetFileInformationByHandleEx(Microsoft.Win32.SafeHandles.SafeFileHandle file,
         int infoClass, out FileStandardInfo info, int size);
 
-    private static byte[] Read(FileInfo file)
+    internal static byte[] Read(FileInfo file)
     {
         if (file.Attributes.HasFlag(FileAttributes.ReparsePoint) || file.Length is < 0 or > 4194304)
             throw new InvalidDataException("Unexpected file");
@@ -112,7 +112,7 @@ internal static class StepPairProbe
         }
     }
 
-    private static void Manifest(string folder, string output, int modelCount, int nodeCount)
+    internal static byte[] BuildManifest(string folder, string output, int modelCount, int nodeCount)
     {
         var models = new Dictionary<string, FileInfo>(StringComparer.Ordinal);
         var ordered = new List<FileInfo>();
@@ -175,11 +175,17 @@ internal static class StepPairProbe
         var bytes = JsonSerializer.SerializeToUtf8Bytes(
             new { schema = "mm.assembly/1", units = "unknown", nodes, models = assets, diagnostics });
         if (bytes.Length > 4194304) throw new InvalidDataException("Manifest too large");
+        return bytes;
+    }
+
+    private static void Manifest(string folder, string output, int modelCount, int nodeCount)
+    {
+        var bytes = BuildManifest(folder, output, modelCount, nodeCount);
         using var file = new FileStream(Path.Combine(output, "pair.mm.json"), FileMode.CreateNew, FileAccess.Write);
         file.Write(bytes);
     }
 
-    private static int Main(string[] args)
+    internal static int Main(string[] args)
     {
         if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64 ||
             args is not ([_] or [_, "twin"])) return 2;
