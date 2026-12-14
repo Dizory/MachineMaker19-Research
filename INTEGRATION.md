@@ -39,6 +39,8 @@
 
 В [MachineMakerMcp 5bc6ca4](https://github.com/Dizory/MachineMakerMcp/commit/5bc6ca4201cb120af0db5a1e37ab21dfde96d021) каждое вхождение в `create_osd_package` получает собственную необязательную `deltaRowMajor`. По явному `placementFrame` доступны планы для локальных систем узлов, Base и исходной сборки. [Проверены шесть черновиков](contracts/osd-exchange/README.md#повторные-вхождения-в-пакете) на 19.11.0 и 20.4.1 с пустой X и двумя вхождениями одного OSD. Хеш пакета одинаков для разных трактовок систем координат. Сохраняйте привязки и систему координат вместе с планом.
 
+В [MachineMakerMcp 12c208d](https://github.com/Dizory/MachineMakerMcp/commit/12c208d6042a80e17e7bc011d48efe2c1b5f5141) `inspect_osd_package` восстанавливает дерево и планы поз по сохранённому SHA-256 манифеста и явной системе координат. [В новом сеансе](contracts/osd-exchange/README.md#повторное-открытие-в-новом-сеансе) проверены все шесть черновиков с пустой X. Назначения по осям и разрешения пустоты передаются отдельно.
+
 ## MM-10 · Сменное оборудование
 
 По [предложению Андрея](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7710101899) [берём чтение ветви и привязок](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7710151932) на примере SINO SVB1160 с CNC320R. Андрей взял независимую проверку XML и сравнение точек в CAM 20. Сценарий снятия модуля и выбора между одноимёнными выходами предложен Доту. Ждём его подтверждения.
