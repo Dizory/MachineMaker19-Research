@@ -37,6 +37,8 @@
 
 В [MachineMakerMcp eac2e32](https://github.com/Dizory/MachineMakerMcp/commit/eac2e3250a53a735b96d00b40616988c73cdad1f) реализованы `transform_osd` и строгий возврат из .sc по явной `deltaRowMajor`. [Поворот и перенос](contracts/osd-exchange/README.md#сохранение-snap-при-повороте-и-переносе) сохранили три типа Snap. Входы и результаты проверены без плагинов, размещение повторно вычислено по данным MachineCore 19 и 20. При расхождении поверхности строгий импорт останавливается.
 
+В [MachineMakerMcp 5bc6ca4](https://github.com/Dizory/MachineMakerMcp/commit/5bc6ca4201cb120af0db5a1e37ab21dfde96d021) каждое вхождение в `create_osd_package` получает собственную необязательную `deltaRowMajor`. По явному `placementFrame` доступны планы для локальных систем узлов, Base и исходной сборки. [Проверены шесть черновиков](contracts/osd-exchange/README.md#повторные-вхождения-в-пакете) на 19.11.0 и 20.4.1 с пустой X и двумя вхождениями одного OSD. Хеш пакета одинаков для разных трактовок систем координат. Сохраняйте привязки и систему координат вместе с планом.
+
 ## MM-10 · Сменное оборудование
 
 По [предложению Андрея](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7710101899) [берём чтение ветви и привязок](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7710151932) на примере SINO SVB1160 с CNC320R. Андрей взял независимую проверку XML и сравнение точек в CAM 20. Сценарий снятия модуля и выбора между одноимёнными выходами предложен Доту. Ждём его подтверждения.
