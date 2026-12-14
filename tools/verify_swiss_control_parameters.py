@@ -57,6 +57,35 @@ def check_parameters(head, chains):
     return rows
 
 
+def check_comparisons(send, arguments, audit):
+    comparison_key = "xmlAxisComparison"
+    require(comparison_key not in audit, "Unexpected XML axis comparison without expectedAxes")
+    expected_axes = axes()
+    without_home = [{key: value for key, value in row.items() if key != "home"} for row in expected_axes]
+    changes = {"X2": {"max": 999}, "C2": {"min": -170}, "B": {"home": 90}}
+    mismatched_axes = [row | changes.get(row["axis"], {}) for row in expected_axes]
+    differences = [dict(axis=row["axis"], field=field, expected=changed[field], actual=row[field])
+                   for row, changed in zip(expected_axes, mismatched_axes, strict=True)
+                   for field in ("min", "max", "home") if row[field] != changed[field]]
+
+    comparisons = {}
+    for label, request_axes, field_count, expected_differences in (
+        ("matching", expected_axes, 27, []),
+        ("withoutHome", without_home, 18, []),
+        ("mismatched", mismatched_axes, 27, differences),
+    ):
+        result = call(send, "audit_machine_files", **arguments, swissHeadDeg=ANGLE, expectedAxes=request_axes)
+        comparison = result[comparison_key]
+        compare(audit, {key: value for key, value in result.items() if key != comparison_key},
+                f"{label} audit fields")
+        compare(dict(matches=not expected_differences, expectedCount=len(AXIS_ORDER),
+                     comparedCount=len(AXIS_ORDER), comparedFields=field_count,
+                     kinematicsChecked=False, unitsChecked=False, differences=expected_differences,
+                     unresolved=[]), comparison, label)
+        comparisons[label] = comparison
+    return comparisons
+
+
 def verify(server, root, scratch):
     reference = json.loads((FIXTURES / "type-a-control.json").read_text(encoding="utf-8"))
     assembly = json.loads(read_artifact(root / "swiss-osd-assembly.json"))
@@ -76,12 +105,14 @@ def verify(server, root, scratch):
     try:
         with stdio_session(server, scratch / "absent", scratch, scratch) as send:
             audit = call(send, "audit_machine_files", **arguments, swissHeadDeg=ANGLE)
+            comparisons = check_comparisons(send, arguments, audit)
         compare(reference["imageComparison"], audit["imageComparison"], "Audited images")
         rows = check_parameters(audit["swissHead"], assembly["skeleton"]["kinematicChains"])
     finally:
         check_pins(pins)
 
-    report = dict(manifestSha256=reference["manifestSha256"], angleDeg=ANGLE, xmlAxisParameters=rows)
+    report = dict(manifestSha256=reference["manifestSha256"], angleDeg=ANGLE, xmlAxisParameters=rows,
+                  xmlAxisComparisons=comparisons)
     with (scratch / "parameter-checks.json").open("x", encoding="utf-8") as file:
         json.dump(report, file, indent=2)
         file.write("\n")
