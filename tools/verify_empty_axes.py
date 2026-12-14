@@ -97,6 +97,11 @@ def verify(server, installation, cam_exe, keep_drafts=None):
             check(None, [meta, meta, ok], ["EMPTY_MESH"])
             check(["X"], [blank, meta, ok], ["EMPTY_MESH"])
             mixed = check(["X", "Y"], [blank, blank, ok], [])
+            # Research #1 comment 7693155126. A nonempty list validates every metadata stream.
+            prepare(duplicate, empty)
+            for axes in (None, []):
+                check(axes, [meta, meta, meta], ["EMPTY_MESH"])
+            check(["Z"], ["OSD_MULTIPLE_MATRICES", "OSD_MULTIPLE_MATRICES", blank], ["MODEL_UNAVAILABLE"])
             for invalid in (["x"], ["Y", "Y"], ["Base"]):
                 call("check_milling_export", invalid, "EMPTY_AXIS_TARGET")
             prepare(mesh, lines)
@@ -128,7 +133,7 @@ def verify(server, installation, cam_exe, keep_drafts=None):
             if keep_drafts is not None:
                 for xml in keep_checked_pair([mixed, single], keep_drafts):
                     print("Local draft:", xml)
-    print("MM-09 empty axes passed: 4 drafts, 8 rejected drafts, 4 invalid target lists and recovery")
+    print("MM-09 empty axes passed: 4 drafts, 11 rejected drafts, 4 invalid target lists and recovery")
 
 
 if __name__ == "__main__":

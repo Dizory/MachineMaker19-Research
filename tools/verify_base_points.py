@@ -126,6 +126,23 @@ def check_localization(send, call, doc, job):
     poses = check(request, load(request["path"]), load(EXAMPLE / "poses.json"))
     preview = call("preview_machine_placements", dict(path=request["path"], layout=request["layout"], poses=poses))
     compare(load(EXAMPLE / "placed.json"), preview)
+
+    # Research #1 comment 7693187531. Only the two reassigned targets change local Z.
+    swap = deepcopy(request)
+    for binding in swap["layout"]["bindings"]:
+        binding["target"] = {"X": "Z", "Z": "X", "Y": "Y"}[binding["target"]]
+    changed = deepcopy(poses)
+    changed["placements"][0]["matrixRowMajor"][11] = -396.25
+    changed["placements"][2]["matrixRowMajor"][11] = 401.75
+    swapped = check(swap, load(swap["path"]), changed)
+    for args, result in ((request, poses), (swap, swapped)):
+        targets = {b["nodeId"]: b["target"] for b in args["layout"]["bindings"]}
+        original = {p["nodeId"]: p["matrixRowMajor"] for p in args["basePoses"]["placements"]}
+        for item in result["placements"]:
+            matrix = item["matrixRowMajor"].copy()
+            if targets[item["nodeId"]] == "Z":
+                matrix[11] += 400
+            compare(original[item["nodeId"]], matrix)
     def reflect_y_model(args):
         args["basePoses"]["placements"][0]["matrixRowMajor"][0] = 1
 
@@ -150,7 +167,7 @@ def check_localization(send, call, doc, job):
     request["layout"]["bindings"].reverse()
     request["basePoses"]["placements"].append(dict(nodeId="", matrixRowMajor=list(BASE)))
     job["poses"] = check(request, doc, job["poses"])
-    print("Base to local poses passed: 3 and 4 occurrences, placement preview and 10 rejections")
+    print("Base to local poses passed: 3 and 4 occurrences, swapped targets, 96 elements and 10 rejections")
 
 
 def verify(server, installation, cam_exe, localize=False):
