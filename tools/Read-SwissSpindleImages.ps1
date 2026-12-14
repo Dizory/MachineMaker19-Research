@@ -2,10 +2,15 @@
 param(
     [Parameter(Mandatory)]$Machine,
     [Parameter(Mandatory)][string]$Folder,
-    [switch]$AllNodes
+    [switch]$AllNodes,
+    [switch]$FinalAssembly
 )
 
 $ErrorActionPreference = 'Stop'
+
+if ($FinalAssembly -and !$AllNodes) {
+    throw '-FinalAssembly requires -AllNodes.'
+}
 
 if ($Machine -isnot [Assets.Scripts.Model.Mechanisms.SwissType2FBMachine] -or $Machine.Nodes.Count -ne 10) {
     throw 'Expected a loaded SwissType2FBMachine with 10 nodes.'
@@ -50,6 +55,9 @@ if ($AllNodes) {
     $connections.Add('X2', 'Linear')
     $connections.Add('Z1', 'Linear')
     $connections.Add('Z2', 'Linear')
+}
+if ($FinalAssembly) {
+    $connections['Y2'] = 'Linear'
 }
 $axisNodes = @{}
 foreach ($node in $Machine.Nodes) {
@@ -108,10 +116,21 @@ foreach ($role in $connections.Keys) {
         throw "Unexpected or missing image path for $role. Expected $expectedFile."
     }
     $bytes = [IO.File]::ReadAllBytes($file)
+    $expectedSnaps = 3
+    if ($FinalAssembly) {
+        $expectedLength = 701
+        if ($role -ceq 'B') {
+            $expectedLength = 523
+            $expectedSnaps = 1
+        }
+        if ($bytes.Length -ne $expectedLength) {
+            throw "Expected $expectedLength bytes in the image for $role, got $($bytes.Length)."
+        }
+    }
     $mesh = $osd::Read($bytes, [Threading.CancellationToken]::None).GetAwaiter().GetResult()
     if ($mesh.OGLVersion -ne 2 -or !$mesh.GroupedIndicesByColor.Count -or
-        $mesh.Vertices.Count -ne 12 -or $mesh.SnapObjects.Count -ne 3) {
-        throw "Expected an OGL 2 surface with 12 vertices and 3 snap objects on $role."
+        $mesh.Vertices.Count -ne 12 -or $mesh.SnapObjects.Count -ne $expectedSnaps) {
+        throw "Expected an OGL 2 surface with 12 vertices and $expectedSnaps snap objects on $role."
     }
 
     $parent = $node.GetParent()
