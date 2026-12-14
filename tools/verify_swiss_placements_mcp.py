@@ -101,6 +101,41 @@ def verify_placements(send, value, neutral, label):
         check_point(transform_point(target, local_center), center, f"{name} B center")
 
 
+def verify_peer_placements(send):
+    # @anzory, Research #1 comment 7703008368. Check both origins and off-axis vertices.
+    body = [0, 0, 1, 24, 0, 1, 0, -8, -1, 0, 0, 14, 0, 0, 0, 1]
+    swing = [0, -1, 0, 8.5, 1, 0, 0, -17.25, 0, 0, 1, 32.75, 0, 0, 0, 1]
+    neutral = dict(frame="X1", units="mm", placements=[
+        dict(nodeId="body", branch="fixed", matrixRowMajor=body),
+        dict(nodeId="swing", branch="rotating", matrixRowMajor=swing),
+    ])
+    origin, vertex = (0, 0, 0), (2, 3, 7)
+
+    def measure(initial, design, poses=neutral):
+        fixed, moving = place(send, setup(initial, design), poses)["placements"]
+        check_matrix(fixed["matrixRowMajor"], body, "body")
+        check_point(transform_point(fixed["matrixRowMajor"], (3, 4, 6)), (30, -4, 11), "body vertex")
+        return moving["matrixRowMajor"]
+
+    turn = measure(90, 0)
+    check_point(transform_point(turn, origin), (8.5, -20.25, 45.75), "90 origin")
+    check_point(transform_point(turn, vertex), (5.5, -27.25, 47.75), "90 vertex")
+    # Rz * Rx with the correct translation masks the order error at the origin.
+    wrong = [0, 0, 1, 8.5, 1, 0, 0, -20.25, 0, 1, 0, 45.75, 0, 0, 0, 1]
+    check_point(transform_point(wrong, origin), transform_point(turn, origin), "wrong order origin")
+    check_point(transform_point(wrong, vertex), (15.5, -18.25, 48.75), "wrong order vertex")
+    check_point(transform_point(measure(45, 0), origin), (8.5, -16.057611845, 39.871320344), "45 origin")
+    repeated = dict(neutral, placements=[neutral["placements"][0],
+                                       dict(neutral["placements"][1], matrixRowMajor=turn)])
+    check_point(transform_point(measure(45, 0, repeated), origin),
+                (8.5, -27.371320344, 46.942388155), "accumulated angle")
+    for angle in (0, 45, 90):
+        check_matrix(measure(angle, angle), swing, f"equal {angle}")
+    negative = measure(12.5, 73.75)
+    check_point(transform_point(negative, origin), (8.5, -25.785723627, 28.331242110), "negative origin")
+    check_point(transform_point(negative, vertex), (5.5, -18.686658799, 29.944709981), "negative vertex")
+
+
 def verify_errors(send):
     valid = fixture()
     rotating, fixed = valid["placements"]
@@ -152,6 +187,7 @@ def main():
             verify_placements(send, setup(initial, design), fixture(), f"{initial}/{design}")
         shifted = setup(68.25, 15, 23.75, [-8.75, 43.5, -11.125])
         verify_placements(send, shifted, fixture(), "shifted center")
+        verify_peer_placements(send)
         verify_errors(send)
         verify_placements(send, setup(45, 0), fixture(), "after errors")
     print("Swiss placements preview matches the X1 point reference and rejects invalid requests")
