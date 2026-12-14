@@ -9,9 +9,11 @@ param(
     [ValidateSet('AB','BA','12','21')] [string] $SiblingOrder,
     [switch] $WithoutX,
     [switch] $OccurrencePlan,
-    [switch] $ReadTransferred
+    [switch] $ReadTransferred,
+    [ValidateSet('Control','Fresh','Fields','Reference','Full')] [string] $CardCase
 )
 $ErrorActionPreference = 'Stop'
+if ($CardCase -and (!$OccurrencePlan -or $ReadTransferred)) {throw 'expected isolated card case'}
 & "$PSScriptRoot/Probe-Template.ps1" -MachineMaker $MachineMaker -CamExe $CamExe | Out-Null
 if (!('MM19LayoutHost' -as [type])) {
     Add-Type -TypeDefinition @'
@@ -171,7 +173,7 @@ foreach ($key in $nodes.Keys) {
     if ($hash -ne $plan[$key].sha256) {throw 'OSD_DIGEST_MISMATCH'}
 }
 
-function Invoke-FixedImageRoundTrip($machine, $nodes, $previous) {
+function Invoke-FixedImageRoundTrip($machine, $nodes, $previous, $priorCard) {
     $save=[Assets.Scripts.Model.Assembly.AssemblySerializationSession]::new()
     $load=[Assets.Scripts.Model.Assembly.AssemblyDeserializationSession]::new()
     [MM19LayoutHost]::LoadSession=$load
@@ -179,12 +181,15 @@ function Invoke-FixedImageRoundTrip($machine, $nodes, $previous) {
     [MM19LayoutHost]::SaveSession=$save
     [MM19LayoutHost]::Mechanism=$machine
     $name="MM09_"+[guid]::NewGuid().ToString("N")
+    if ($priorCard) { $name=$priorCard.id }
     $folder=Join-Path $CaseRoot $name
+    if ($priorCard) { $folder=Join-Path $CaseRoot 'restored' }
     $images=Join-Path $folder Images
     if(Test-Path -LiteralPath $folder){throw 'occupied'}
     [void][IO.Directory]::CreateDirectory($images)
     $path=Join-Path $folder "$name.xml"
     $guid=[guid]::NewGuid().ToString("B")
+    if ($priorCard) { $guid=$priorCard.guid }
     [MM19LayoutHost]::Assembly.Mechanisms.Add($machine)
     $save.Start()
     $save.SetMechanisms([MM19LayoutHost]::Assembly.Mechanisms)
@@ -192,8 +197,26 @@ function Invoke-FixedImageRoundTrip($machine, $nodes, $previous) {
     $collection=$loader::LoadInheritedFromAbstractMachine($name)
     $save.SetMachineCollection($collection)
     $collection.Caption=$name
-    [void]$ext::AddChildObject($collection, 'GUID', $guid)
-    [void]$ext::AddChildObject($collection, 'Name', $name)
+    if ($CardCase -and $CardCase -ne 'Control' -and (!$previous -or $CardCase -ne 'Fresh')) {
+        $info=[Assets.Scripts.Serialization.MachineScheme.MachineSchemeData.MachineCollectionParametersData]
+        $bmp=Join-Path $folder 'Preview.bmp'
+        $inputBmp=Join-Path $CaseRoot 'Preview.bmp'
+        if ($priorCard) {
+            if ($priorCard.card.Image -cne 'Preview.bmp' -or $priorCard.card.Group -cne 'Milling') {
+                throw 'unexpected first card'
+            }
+            $inputBmp=Join-Path (Split-Path $previous) $priorCard.card.Image
+        }
+        if ($priorCard -and $CardCase -eq 'Reference') {
+            $bmp=$inputBmp
+        } elseif ($CardCase -ne 'Fields') {
+            [IO.File]::Copy($inputBmp,$bmp,$false)
+        }
+        $info::SetAssemblyMachineInfo($collection,$machine,$name,$name,$bmp,$guid)
+    } else {
+        [void]$ext::AddChildObject($collection, 'GUID', $guid)
+        [void]$ext::AddChildObject($collection, 'Name', $name)
+    }
     $schema=$ext::GetChildByType($collection,'Schema')
     if(!$schema){$schema=$ext::GetChildById($collection,'Schema')}
     $ext::MakeObjectByType($schema,$collection.XMLObjectType)
@@ -257,6 +280,15 @@ function Invoke-FixedImageRoundTrip($machine, $nodes, $previous) {
     }
     if($seen.Count -ne $nodes.Count){throw 'missing image'}
     $report=[pscustomobject]@{id=$name;guid=$guid;nodes=$back[0].Nodes.Count;axesCount=$back[0].AxesCount}
+    if ($CardCase) {
+        $item=$load.MachineCollectionItem
+        $card=[ordered]@{}
+        foreach ($field in 'Image','Group') {
+            $child=$ext::GetChildByType($item,$field)
+            $card[$field]=if ($null -ne $child) {$child.DefaultValue} else {$null}
+        }
+        $report | Add-Member -NotePropertyName card -NotePropertyValue $card
+    }
     return @{report=$report;loaded=$back[0];images=$images;nodes=$seen}
 }
 
@@ -268,7 +300,8 @@ if (!$SiblingOrder -and !$OccurrencePlan) {
 }
 $directory=Split-Path $first.images
 $before=Get-ChildItem -LiteralPath $directory -File -Recurse | Get-FileHash
-$second=Invoke-FixedImageRoundTrip $first.loaded $first.nodes $first.images
+$priorCard=if ($CardCase) {$first.report} else {$null}
+$second=Invoke-FixedImageRoundTrip $first.loaded $first.nodes $first.images $priorCard
 $after=Get-ChildItem -LiteralPath $directory -File -Recurse | Get-FileHash
 if (Compare-Object $before $after -Property Path,Hash) {throw 'first draft changed'}
 @($first.report,$second.report) | ConvertTo-Json -Compress

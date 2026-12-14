@@ -67,7 +67,9 @@
 
 [Андрей воспроизвёл размещения на 19.10.1](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7695396141) на собственной паре STEP и [подтвердил их на тех же 3757 байтах pair.step](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7695797917). В обоих случаях размещения уже учтены в вершинах.
 
-[Карточка станка](contracts/layout/README.md#карточка-станка-и-ссылки-на-модели) требует отдельной проверки. У проверенного выхода MCP отсутствуют поля Image и Group, которые Андрей использовал в своём опыте в окне выбора 20.4.1.
+На 19.11.0 и 20.4.1 [проверили запись карточки через MachineCore](contracts/layout/README.md#запись-карточки-через-machinecore). Для переноса в новую коллекцию нужно восстановить Image и Group и отдельно скопировать BMP. Проверено 20 записей и чтений. Наличие картинки на диске штатная проверка суммы XML не гарантирует.
+
+В [MCP 19b411b](https://github.com/Dizory/MachineMakerMcp/commit/19b411be654b5e73cb2cf09019abf14f1843a3b0) подключена тема machine.card редакции 1. Автор anzory [разрешил её включение без изменений](https://github.com/Dizory/MachineMaker19-Research/pull/10#issuecomment-7695893316). Для этой темы в списке задан отдельный источник в `sourceOverrides`, поскольку [коммит карточки](https://github.com/anzory/MachineMaker19-Research/blob/36a19da14bf751ecc0e20c254f1b0378b060ada3/knowledge/topics/machine.card.json) независим от PR №9. Все 11 файлов сверены с Git и через stdio. Три новых кода относятся к sprutmm validate. Прошли по 48 тестов Release на установку. Слияние PR и выпуск в эту проверку не входят.
 
 [Андрей подтвердил контракт manifestSha256](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7695572815). В MCP 7d06027 [проверены все шесть методов и запись черновика](contracts/layout/README.md#проверка-сохранённого-плана-при-создании-черновика). На 19.11.0 и 20.4.1 сохранённый хеш заблокировал замену комплекта после предварительной проверки. После сверки назначений и поз оба выходных OSD совпали с исходными побайтно.
 
