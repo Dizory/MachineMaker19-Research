@@ -103,16 +103,26 @@ def check_local_images(result, key, directory, files, sources, role_key, frame, 
 
 def verify(server, installation, scratch, empty_x1=False, check_axes=False, spindles=False, empty_c2=False,
            *, node_images=None):
-    spindles = spindles or empty_c2
-    scratch.mkdir()
     rotating = bytearray(exchange_fixture())
     _, _, offset = split_pose(rotating)
     require(offset is not None, "Missing source Matrix")
     # Apply (7.5, 2.75, -9.5) mm to the stored translation column.
     struct.pack_into("<3d", rotating, offset + 12 * 8, 27.5, -27.25, 40.5)
-    sources = {}
     fixed = fixture()[:299] if empty_x1 else fixture()
-    for branch, content in zip(BRANCHES, (fixed, bytes(rotating)), strict=True):
+    return assemble_pair(server, installation, scratch, (fixed, bytes(rotating)),
+                         setup(45.25, 12.5, center=[12.5, -25.25, 37.75]), ASSEMBLY_TO_X1,
+                         empty_x1=empty_x1, spindles=spindles, empty_c2=empty_c2, node_images=node_images,
+                         check_axes=check_axes, check_variants=True)
+
+
+def assemble_pair(server, installation, scratch, head_images, setup_value, assembly_to_x1, *,
+                  empty_x1=False, spindles=False, empty_c2=False, node_images=None,
+                  check_axes=False, check_variants=False):
+    """Create one synthetic package. Only the original regression also requests comparison variants."""
+    spindles = spindles or empty_c2
+    scratch.mkdir()
+    sources = {}
+    for branch, content in zip(BRANCHES, head_images, strict=True):
         source = scratch / f"{branch}.osd"
         source.write_bytes(content)
         sources[source] = content
@@ -135,7 +145,6 @@ def verify(server, installation, scratch, empty_x1=False, check_axes=False, spin
         }
     for path, content in (spindle_sources | node_sources).items():
         path.write_bytes(content)
-    setup_value = setup(45.25, 12.5, center=[12.5, -25.25, 37.75])
     with stdio_session(server, installation, scratch, scratch) as send:
         package = call(send, "create_osd_package", units="mm", items=items)
         manifest = Path(package["manifestPath"]).resolve(strict=True)
@@ -158,11 +167,12 @@ def verify(server, installation, scratch, empty_x1=False, check_axes=False, spin
         bindings = [dict(nodeId=node["id"], branch=branch)
                     for node, branch in zip(nodes, BRANCHES, strict=True)]
         request = dict(path=str(manifest), manifestSha256=pin, setup=setup_value, bindings=bindings[::-1],
-                       assemblyToX1=dict(frame="X1", units="mm", matrixRowMajor=ASSEMBLY_TO_X1))
+                       assemblyToX1=dict(frame="X1", units="mm", matrixRowMajor=assembly_to_x1))
         reference = call(send, IMAGES, **request)
-        refused = send("tools/call", dict(name="create_swiss_osd_draft", arguments=request))
-        require(refused.get("isError") and "SWISS_DRAFT_PROFILE" in refused["content"][0]["text"],
-                "The direct native tool accepted an unpinned package")
+        if check_variants:
+            refused = send("tools/call", dict(name="create_swiss_osd_draft", arguments=request))
+            require(refused.get("isError") and "SWISS_DRAFT_PROFILE" in refused["content"][0]["text"],
+                    "The direct native tool accepted an unpinned package")
         if node_sources:
             request["nodeImages"] = [
                 dict(role=path.stem, path=str(path.resolve(strict=True)), sourceSha256=digest(content),
@@ -182,19 +192,21 @@ def verify(server, installation, scratch, empty_x1=False, check_axes=False, spin
                 request["spindleImages"][0]["allowEmptyAxis"] = True
         if check_axes:
             expected_axes = json.loads(AXIS_SPEC.read_text(encoding="utf-8"))[::-1]
-            legacy = call(send, ASSEMBLE, **request, expectedAxes=expected_axes)
-            check_axis_comparison(legacy, True, "four paths")
-            require("y2" not in legacy["skeleton"]["kinematicChains"], "Y2 leaked into legacy paths")
+            if check_variants:
+                legacy = call(send, ASSEMBLE, **request, expectedAxes=expected_axes)
+                check_axis_comparison(legacy, True, "four paths")
+                require("y2" not in legacy["skeleton"]["kinematicChains"], "Y2 leaked into legacy paths")
             expected_axes.append(dict(role="Y2", parentRole="Base", axis="Y2", connection="Linear",
                                       directionInBaseAtHome=[1, 0, 0], units="mm", min=0, max=1000,
                                       limitsEnabled=True, control="Continues"))
             result = call(send, ASSEMBLE, **request, expectedAxes=expected_axes)
             check_axis_comparison(result, True, "matching axes", 9)
-            incorrect_fields = {"B": dict(parentRole="Y1"), "C2": dict(directionInBaseAtHome=[0, 0, 1]),
-                                "Y2": dict(directionInBaseAtHome=[-1, 0, 0])}
-            incorrect_axes = [dict(axis, **incorrect_fields.get(axis["role"], {})) for axis in expected_axes]
-            mismatch = call(send, ASSEMBLE, **request, expectedAxes=incorrect_axes)
-            check_axis_comparison(mismatch, False, "mismatched axes", 9)
+            if check_variants:
+                incorrect_fields = {"B": dict(parentRole="Y1"), "C2": dict(directionInBaseAtHome=[0, 0, 1]),
+                                    "Y2": dict(directionInBaseAtHome=[-1, 0, 0])}
+                incorrect_axes = [dict(axis, **incorrect_fields.get(axis["role"], {})) for axis in expected_axes]
+                mismatch = call(send, ASSEMBLE, **request, expectedAxes=incorrect_axes)
+                check_axis_comparison(mismatch, False, "mismatched axes", 9)
         else:
             result = call(send, ASSEMBLE, **request)
             require("axisComparison" not in result, "Unexpected comparison without expectedAxes")
