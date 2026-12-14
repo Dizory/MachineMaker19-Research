@@ -26,8 +26,8 @@ LATHE = [
 ]
 
 
-def expected_axial(angle):
-    theta = math.radians(angle - DESIGN)
+def expected_axial(angle, design=DESIGN):
+    theta = math.radians(angle - design)
     c, s = math.cos(theta), math.sin(theta)
     x, y, z = CENTER
     # Rotate the neutral holder basis and the center-relative origin (-2, -1, -3).
