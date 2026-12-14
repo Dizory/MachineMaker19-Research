@@ -92,6 +92,17 @@ if ($OccurrencePlan) {
     }
 }
 
+# Pin the exact bytes for each occurrence before creating any draft directory.
+$payloads=@{}
+foreach ($key in $nodes.Keys) {
+    $inputKey=if ($OccurrencePlan) {$plan[$key].source} elseif ($key.StartsWith('XPart')) {'Shared'} else {$key}
+    if (!$payloads.ContainsKey($inputKey)) {
+        $payloads[$inputKey]=[IO.File]::ReadAllBytes((Join-Path $CaseRoot "$inputKey.osd"))
+    }
+    $hash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($payloads[$inputKey]))
+    if ($hash -ne $plan[$key].sha256) {throw 'OSD_DIGEST_MISMATCH'}
+}
+
 function Invoke-FixedImageRoundTrip($machine, $nodes, $previous) {
     $save=[Assets.Scripts.Model.Assembly.AssemblySerializationSession]::new()
     $load=[Assets.Scripts.Model.Assembly.AssemblyDeserializationSession]::new()
@@ -127,14 +138,15 @@ function Invoke-FixedImageRoundTrip($machine, $nodes, $previous) {
             $source=Join-Path $previous "$key.osd"
             if ($node.VisualModel.FileName -ne $source) {throw 'previous path'}
             $requested=[Assets.Scripts.Model.OSD.OSDReader]::GetMatrixFromOSD($source)
+            [IO.File]::Copy($source,$target,$false)
         } else {
             $inputKey=if ($OccurrencePlan) {$plan[$key].source} elseif ($key.StartsWith('XPart')) {'Shared'} else {$key}
-            $source=Join-Path $CaseRoot "$inputKey.osd"
-            if((Get-FileHash -LiteralPath $source).Hash -ne $plan[$key].sha256){throw 'sha'}
+            $stream=[IO.File]::Open($target,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
+            try { $stream.Write($payloads[$inputKey],0,$payloads[$inputKey].Length) }
+            finally { $stream.Dispose() }
             $requested=[MachineCore.Mathematics.Matrix4x4D]::Identity
             foreach($r in 0..3){foreach($c in 0..3){$requested."m$r$c"=[double]$plan[$key].matrix[($r*4+$c)]}}
         }
-        [IO.File]::Copy($source,$target,$false)
         $node.VisualModel.FileName=$target
         $node.VisualModel.Location.SetMatrixD([ref]$requested)
     }

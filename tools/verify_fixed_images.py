@@ -53,8 +53,9 @@ def check_draft(root, report, children, direct, sources, matrices, points):
         source = key if key in sources else "Shared"
         if not check_image(saved, split_pose(sources[source])[0], matrices[key]):
             raise ValueError("Missing OSD matrix")
-        delta, _ = compare_points(saved, chains[key[0]], key[0], points[source], matrices[key])
-        error = max(error, delta)
+        if points[source] is not None:
+            delta, _ = compare_points(saved, chains[key[0]], key[0], points[source], matrices[key])
+            error = max(error, delta)
         images[key] = saved
     return xml, images, error
 

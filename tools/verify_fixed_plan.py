@@ -55,8 +55,10 @@ def plan_images(preview, fixed_node_ids, allow_empty_axes=(), empty_ids=()):
     return result
 
 
-def write_case(server, installation, cam_exe, preview, rows, mesh, points):
-    """Only these generated tetrahedra enter the isolated MachineCore writer."""
+def write_case(server, installation, cam_exe, report, rows, mesh, points, *, expect_digest_error=False):
+    """Only generated samples with an independently checked plan enter the isolated writer."""
+    if report["inputsAccepted"] or report["blockers"] != ["TARGET_REUSED"]:
+        raise ValueError("Unexpected export guard")
     with TemporaryDirectory() as temp:
         root = Path(temp).resolve()
         source_names = {"images/head.osd": "Head", "images/slide.osd": "Slide"}
@@ -64,7 +66,12 @@ def write_case(server, installation, cam_exe, preview, rows, mesh, points):
             (root / f"{source_names[path]}.osd").write_bytes(data)
         plan, matrices, sources, vertices = {}, {}, {}, {}
         children, direct = [], set()
-        for row, assignment in zip(rows, preview["assignments"], strict=True):
+        for row, assignment in zip(rows, report["assignments"], strict=True):
+            if any(row[k] != assignment[k] for k in ("nodeId", "target")):
+                raise ValueError("Mismatched occurrence")
+            if assignment["status"] != "ok" and not (
+                    assignment["status"] == "EMPTY_AXIS" and not row["fixedId"]):
+                raise ValueError("Unexpected model status")
             key = row["fixedId"] or row["target"]
             if row["fixedId"]:
                 children.append(key)
@@ -73,12 +80,19 @@ def write_case(server, installation, cam_exe, preview, rows, mesh, points):
             path = assignment["model"]
             matrices[key] = assignment["matrixRowMajor"]
             sources[key], vertices[key] = mesh[path], points[path]
-            plan[key] = dict(matrix=matrices[key], sha256=sha256(mesh[path]).hexdigest(), source=source_names[path])
+            plan[key] = dict(matrix=matrices[key], sha256=assignment["sha256"], source=source_names[path])
         (root / "cases.json").write_text(json.dumps(plan), encoding="utf-8")
         probe = Path(__file__).with_name("Probe-FixedImages.ps1")
         proc = subprocess.run(["pwsh", "-NoProfile", "-File", str(probe), "-Server", str(server),
                                "-MachineMaker", str(installation), "-CamExe", str(cam_exe), "-CaseRoot", str(root),
-                               "-OccurrencePlan"], stdout=subprocess.PIPE, check=True, timeout=90)
+                               "-OccurrencePlan"], capture_output=True, timeout=90)
+        if expect_digest_error:
+            if (not proc.returncode or b"OSD_DIGEST_MISMATCH" not in proc.stderr
+                    or any(p.is_dir() for p in root.iterdir())):
+                raise ValueError("Expected digest rejection before writing a draft")
+            return
+        if proc.returncode:
+            raise ValueError(proc.stderr.decode("utf-8", "replace")[-800:])
         first, second = json.loads(proc.stdout.decode("utf-8-sig"))
         if first["id"] == second["id"] or first["guid"] == second["guid"]:
             raise ValueError("Draft reused an identifier")
@@ -141,7 +155,7 @@ def verify(server, installation, cam_exe):
                     legacy = call("check_milling_export", args)
                     if legacy["inputsAccepted"] or legacy["blockers"] != ["TARGET_REUSED"]:
                         raise ValueError("Expected the existing export guard")
-                    images, error = write_case(server, installation, cam_exe, preview, rows, mesh, points)
+                    images, error = write_case(server, installation, cam_exe, legacy, rows, mesh, points)
                     if (manifest.read_text(encoding="utf-8") != json.dumps(doc, ensure_ascii=False)
                             or any((root / p).read_bytes() != data for p, data in mesh.items())):
                         raise ValueError("Placement source changed")
