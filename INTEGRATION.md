@@ -33,7 +33,7 @@
 
 По [предложению Андрея](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7710101899) [берём чтение ветви и привязок](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7710151932) на примере SINO SVB1160 с CNC320R. Андрей взял независимую проверку XML и сравнение точек в CAM 20. Сценарий снятия модуля и выбора между одноимёнными выходами предложен Доту. Ждём его подтверждения.
 
-В поставках 19.11.0 и 20.4.1 файл `Machines/Schemas/Milling/4-axis/SINO SVB1160/SINO SVB1160.xml` занимает 10 706 байт. SHA-256 в обеих версиях равен `ac60782147f4b4b27e1be7a6bc6e314e48aa7eae9cc99cdc0375f04d0a5dfd71`. Локально сверены только путь, длина и хеш. Для дальнейшего опыта раздельно фиксируем пути обоих Workpiece, матрицу крепления, TransformData и матрицу MachineCore. Правило сложения переносов пока не установлено.
+В [MachineMakerMcp f35de02](https://github.com/Dizory/MachineMakerMcp/commit/f35de02b46dd7dc39f86c58a541f90d57059cc62) появился `inspect_milling_equipment`. [Оба пути и выбор ветви](contracts/equipment/README.md) на 19.11.0 и 20.4.1 совпали с [данными Андрея](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7710264058). На синтетическом примере проверены другие имена, порядок ветвей и матрицы. Разобраны только декларации XML. Применение смещения основания в MachineCore и движение в CAM требуют отдельных проверок.
 
 ## MM-09 · [Размеры и рёбра вхождений STEP](contracts/layout/README.md#размеры-и-рёбра-вхождений-step)
 
