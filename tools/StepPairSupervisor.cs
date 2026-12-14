@@ -14,7 +14,7 @@ internal static class StepPairSupervisor
         return data;
     }
 
-    private static async Task Execute(string job, string scratch, string version, string mode)
+    private static async Task Execute(string job, string scratch, string version, string mode, CancellationToken token)
     {
         var host = Environment.ProcessPath!;
         if (!Path.GetFileName(host).Equals("dotnet.exe", StringComparison.OrdinalIgnoreCase))
@@ -27,18 +27,29 @@ internal static class StepPairSupervisor
             ArgumentList = { typeof(StepPairSupervisor).Assembly.Location, "--child", version, mode }
         };
         foreach (var key in new[] { "TEMP", "TMP", "TMPDIR" }) start.Environment[key] = scratch;
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(mode == "stall" ? 2 : 60));
+        token.ThrowIfCancellationRequested();
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(TimeSpan.FromSeconds(60));
         using var child = Process.Start(start) ?? throw new IOException("Start");
         try
         {
             child.StandardInput.Close();
+#if PAIR_SUPERVISOR_TEST
+            if (mode == "stall")
+            {
+                var line = await child.StandardOutput.ReadLineAsync(limit.Token).AsTask()
+                    .WaitAsync(TimeSpan.FromSeconds(10), token);
+                if (line != "Locked") throw new InvalidDataException("Missing lock signal");
+                limit.CancelAfter(TimeSpan.FromSeconds(2));
+            }
+#endif
             var output = child.StandardOutput.BaseStream.CopyToAsync(Stream.Null, limit.Token);
             var errors = child.StandardError.BaseStream.CopyToAsync(Stream.Null, limit.Token);
             await child.WaitForExitAsync(limit.Token);
             await Task.WhenAll(output, errors);
             if (child.ExitCode != 0) throw new IOException("Child exit " + child.ExitCode);
         }
-        catch (OperationCanceledException) when (limit.IsCancellationRequested)
+        catch (OperationCanceledException) when (limit.IsCancellationRequested && !token.IsCancellationRequested)
         {
             throw new TimeoutException("Child timeout");
         }
@@ -53,13 +64,28 @@ internal static class StepPairSupervisor
         }
     }
 
-    private static async Task Run(string root, string version, byte[] input, string mode, string destination)
+    private static async Task Cleanup(DirectoryInfo directory)
+    {
+        // Windows can briefly retain the killed writer's exclusive handle after exit.
+        for (int attempt = 0; ; attempt++)
+        {
+            try { directory.Delete(recursive: true); return; }
+            catch (DirectoryNotFoundException) { return; }
+            catch (IOException) when (attempt < 8) { await Task.Delay(100); }
+        }
+    }
+
+    private static async Task Run(string root, string version, byte[] input, string mode, string destination,
+                                  CancellationToken token)
     {
         var stage = Directory.CreateTempSubdirectory("PairStage-");
+        bool published = false;
+        DirectoryInfo? temporary = null;
         try
         {
-            string job = stage.CreateSubdirectory("job").FullName;
-            string scratch = stage.CreateSubdirectory("scratch").FullName;
+            string job = stage.FullName;
+            temporary = Directory.CreateTempSubdirectory("PairScratch-");
+            string scratch = temporary.FullName;
             string cad = Path.Combine(job, "pair.step");
             string output = Path.Combine(job, "export");
             File.WriteAllBytes(cad, input);
@@ -82,28 +108,27 @@ internal static class StepPairSupervisor
                 }
             }
 #endif
-            await Execute(job, scratch, version, mode);
-            foreach (string dir in new[] { job, output })
+            await Execute(job, scratch, version, mode, token);
+            foreach (string dir in new[] { job, output, scratch })
                 if (File.GetAttributes(dir).HasFlag(FileAttributes.ReparsePoint)) throw new IOException("Link");
             Source(cad);
             string manifest = Path.Combine(output, "pair.mm.json");
-            string held = Path.Combine(stage.FullName, "candidate");
+            string held = Path.Combine(scratch, "candidate");
             File.Move(manifest, held);
             byte[] candidate = StepPairProbe.Read(new FileInfo(held));
             byte[] rebuilt = StepPairProbe.BuildManifest(job, output, 2, version == "19" ? 4 : 6);
             if (!candidate.AsSpan().SequenceEqual(rebuilt)) throw new InvalidDataException("Manifest mismatch");
             File.Move(held, manifest);
+            await Cleanup(temporary);
+            temporary = null;
+            token.ThrowIfCancellationRequested();
             Directory.Move(job, Path.Combine(root, destination));
+            published = true;
         }
         finally
         {
-            // Windows can briefly retain the killed writer's exclusive handle after exit.
-            for (int attempt = 0; ; attempt++)
-            {
-                try { stage.Delete(recursive: true); break; }
-                catch (DirectoryNotFoundException) { break; }
-                catch (IOException) when (attempt < 8) { await Task.Delay(100); }
-            }
+            try { if (temporary != null) await Cleanup(temporary); }
+            finally { if (!published) await Cleanup(stage); }
         }
     }
 
@@ -116,7 +141,11 @@ internal static class StepPairSupervisor
             case "exit": return 37; // Even a complete result cannot override failure.
             case "stall":
                 using (File.Open(manifest, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    Console.WriteLine("Locked");
+                    Console.Out.Flush();
                     Thread.Sleep(TimeSpan.FromMinutes(2));
+                }
                 return 38;
             case "missing" or "partial" or "empty" or "image": break;
             default: return 2;
@@ -124,20 +153,20 @@ internal static class StepPairSupervisor
         return 0;
     }
 
-    private static async Task Controls(string root, string version, byte[] input)
+    private static async Task Controls(string root, string version, byte[] input, CancellationToken token)
     {
-        await Run(root, version, input, "native", "first");
+        await Run(root, version, input, "native", "first", token);
         foreach (string mode in new[] { "exit", "stall", "missing", "partial", "empty", "image" })
         {
             try
             {
-                await Run(root, version, input, mode, "rejected");
+                await Run(root, version, input, mode, "rejected", token);
                 throw new InvalidOperationException("Published " + mode);
             }
             catch (Exception ex) when (mode switch
             {
                 "exit" => ex is IOException { Message: "Child exit 37" },
-                "stall" => ex is TimeoutException,
+                "stall" => ex is TimeoutException { Message: "Child timeout" },
                 "missing" => ex is FileNotFoundException,
                 _ => ex is InvalidDataException { Message: "Manifest mismatch" }
             })
@@ -171,10 +200,11 @@ internal static class StepPairSupervisor
         string source = Path.Combine(root, "pair.step");
         if (Directory.EnumerateFileSystemEntries(root).Count() != 1) return 2;
         byte[] input = Source(source);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(150));
 #if PAIR_SUPERVISOR_TEST
-        await Controls(root, args[0], input);
+        await Controls(root, args[0], input, deadline.Token);
 #endif
-        await Run(root, args[0], input, "native", "ready");
+        await Run(root, args[0], input, "native", "ready", deadline.Token);
         Console.WriteLine("Ready");
         return 0;
     }
