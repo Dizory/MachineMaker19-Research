@@ -242,16 +242,18 @@ def verify_version(server, version, root, sources):
     print(version, "Pair, Twin CD/DC, digest guards, EOF cleanup, retained edits and relocated package verified")
 
 
-def main(server):
+def main(server, version=None):
     sources = {"Pair": step_assembly(), "CD": step_assembly(nested=True),
                "DC": step_assembly(nested=True, reverse_root=True)}
     with TemporaryDirectory(prefix="mm-step-import-") as temp:
         root = Path(temp).resolve()
-        for version in VERSIONS:
-            verify_version(server, version, root / version, sources)
+        for selected in (version,) if version else VERSIONS:
+            verify_version(server, selected, root / selected, sources)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
-    main(parser.parse_args().server.resolve(strict=True))
+    parser.add_argument("--version", choices=VERSIONS, help="Check just one installation (default: both)")
+    args = parser.parse_args()
+    main(args.server.resolve(strict=True), args.version)

@@ -97,7 +97,9 @@ def verify(server, version, root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
-    dll = parser.parse_args().server.resolve(strict=True)
+    parser.add_argument("--version", choices=VERSIONS, help="Check just one installation (default: both)")
+    args = parser.parse_args()
+    dll = args.server.resolve(strict=True)
     with TemporaryDirectory(prefix="mm-step-mcp-units-") as temp:
-        for version in VERSIONS:
+        for version in (args.version,) if args.version else VERSIONS:
             verify(dll, version, Path(temp).resolve() / version)

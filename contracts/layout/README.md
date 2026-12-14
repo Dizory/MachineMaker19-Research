@@ -928,6 +928,19 @@ python -B -O tools/verify_step_import_mcp.py $server
 
 Сборка Release прошла без предупреждений. Выполнены по 91 тесту .NET на 19 и 20, отдельно 124 теста Python в Research. Импорт возвращает `units=unknown` и `geometryChecked=false`. В этом опыте не создавались схемы станков и не проверялись движения.
 
+#### Независимая сверка Pair на 20.4.1
+
+[Андрей проверил прямой экспорт через OSDMaker](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7701593736) и перенос своего манифеста. SHA-256 DLL совпадает с нашей установкой 20.4.1. У Pair размером 3757 байт совпали шесть узлов, два OSD по 3587 байт, единичные Matrix, по 24 вершины поверхности и 28 вершин линий, четыре угла каждого вхождения. Для точки (1, 2, 3) получили A (11, 22, 33) и B (−14, 9, 44) мм. В обоих прямых экспортах LogSTEP отсутствовал. У Андрея не было локальной сборки с инструментом импорта. Независимая проверка ответа MCP и времени жизни его файлов пока открыта.
+
+Чтобы провести сверку на одной установке, оба сценария принимают `--version 20` или `--version 19`. Без параметра проверяются обе установки. Вариант ниже прошёл у нас с [MCP ad6f992](https://github.com/Dizory/MachineMakerMcp/commit/ad6f9928bd4bb9957c83285c9ff31fd897381a94) на 20.4.1. Подойдёт отдельная копия исходников MCP с .NET 10 SDK x64. Команды выполняются из корня Research, переменная `$mcp` указывает на корень копии MachineMakerMcp.
+
+```powershell
+dotnet build "$mcp/src/MachineMakerMcp/MachineMakerMcp.csproj" -c Release
+$server = "$mcp/src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll"
+python -B -O tools/verify_step_import_mcp.py $server --version 20
+python -B -O tools/verify_step_mcp_units.py $server --version 20
+```
+
 #### От импорта Twin до перенесённого черновика через MCP
 
 [Проверка трёх сеансов](../../tools/verify_step_mcp_draft.py) выполняется с [MCP 27c14f3](https://github.com/Dizory/MachineMakerMcp/commit/27c14f3059074819efd9781b29bfa3f4d0f10501). Во всех сеансах команды вызываются по stdio. Для каждой установки и каждого сеанса создаются новые временные каталоги.
