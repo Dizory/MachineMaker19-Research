@@ -13,6 +13,47 @@ import xml.etree.ElementTree as ET
 from verify_layout import EXAMPLE, load, stdio_session
 
 
+def check_template(machine, targets):
+    """Check the XML of the specific three-axis fixture independently of MachineCore."""
+    def one(parent, path):
+        found = parent.findall(path)
+        if len(found) != 1:
+            raise ValueError(f"Expected exactly one {path}, got {len(found)}")
+        return found[0]
+
+    def value(parent, path):
+        return one(parent, path).attrib["DefaultValue"]
+
+    schema = one(machine, "Schema")
+    nodes = {"Base": schema}
+    for axis, parent, direction in (("Y", "Base", (0, -1, 0)), ("X", "Y", (-1, 0, 0)),
+                                    ("Z", "Base", (0, 0, 1))):
+        node = one(nodes[parent], f"SCType[@ID='Axis{axis}'][@Type='TMachineAxis']")
+        nodes[axis] = node
+        param = f"Axis{axis}Pos"
+        state = one(machine, f"MachineStateParameters/SCType[@ID='{param}']")
+        if (value(node, "AxisType") != "Linear" or value(node, "ParameterName") != param
+                or value(state, "Address") != axis
+                or tuple(float(value(node, f"Direction/{c}")) for c in "XYZ") != direction):
+            raise ValueError(f"Unexpected axis definition for {axis}")
+    one(schema, "SCType[@ID='Enclosure'][@IsMachineEnclosure='True']")
+    if (len(schema.findall(".//SCType[@Type='TMachineAxis']")) != 4
+            or len(machine.findall("MachineStateParameters/SCType")) != 3):
+        raise ValueError("Unexpected axis count")
+    tool = one(nodes["Z"], "SCType[@ID='Tool'][@Type='TToolHolderNode']")
+    wrapper = one(nodes["X"], "SCType[@ID='WorkpieceWorkpieceWrapper'][@Type='TMachineNode']")
+    one(wrapper, "SCType[@ID='Workpiece'][@Type='TWorkpieceHolderNode']")
+    if (value(tool, "SupportedToolTypes/MillTool") != "True"
+            or len(schema.findall(".//SCType[@Type='TToolHolderNode']")) != 1
+            or len(schema.findall(".//SCType[@Type='TWorkpieceHolderNode']")) != 1):
+        raise ValueError("Unexpected holder configuration")
+    if len(schema.findall(".//ImageFile")) != len(targets):
+        raise ValueError("Unexpected image count")
+    for target in targets:
+        if value(nodes[target], "ImageFile").replace("\\", "/") != f"Images/{target}.osd":
+            raise ValueError(f"Wrong image for {target}")
+
+
 def verify(server, installation, cam_exe, stdio_draft=False):
     source = (installation.parent / "Machines/Schemas/Abstract/Images/LowerEDMHead.osd").read_bytes()
     with TemporaryDirectory() as temporary:
@@ -60,10 +101,12 @@ def verify(server, installation, cam_exe, stdio_draft=False):
             job_dir = xml.parent.parent if stdio_draft else xml.parent
             if job_dir.parent != root or set(root.iterdir()) - before != {job_dir}:
                 raise ValueError("Unexpected output directory")
-            machine = ET.parse(xml).getroot().find("SCType[@Type='AbstractMachine']")
-            if (not result["readBack"] or machine.get("ID") != result["id"]
+            machine, = ET.parse(xml).getroot().findall("SCType[@Type='AbstractMachine']")
+            if (result["readBack"] is not True or machine.get("ID") != result["id"]
+                    or xml.stem != result["id"]
                     or machine.find("GUID").get("DefaultValue") != result["guid"]):
                 raise ValueError("Machine identity mismatch")
+            check_template(machine, {b["target"] for b in request["layout"]["bindings"]})
             return xml.parent
 
         path.write_text(json.dumps(doc), encoding="utf-8")
