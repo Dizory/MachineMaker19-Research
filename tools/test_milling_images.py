@@ -1,8 +1,10 @@
 """Exercise the independent MM-09 binary comparison without a local installation."""
 import struct
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from verify_milling_worker import EXAMPLE, IDENTITY, check_image, load, sparse_cases, split_pose
+from verify_milling_worker import EXAMPLE, IDENTITY, check_image, keep_checked_pair, load, sparse_cases, split_pose
 
 
 HEADER = b"OpenGL stream file (version 2.00)".ljust(105, b"\x00")
@@ -14,6 +16,34 @@ BODY = HEADER + VERTEX + SNAP
 
 
 class MillingImages(unittest.TestCase):
+    def test_keep_pair_in_unicode_folder_and_refuse_overwrite(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            outputs = [root / "3", root / "4"]
+            for output in outputs:
+                (output / "Images").mkdir(parents=True)
+                (output / "Images/X.osd").write_bytes(BODY)
+                (output / "case.xml").write_bytes(output.name.encode())
+            dest = root / "Копии № 1 東 🔧"
+            paths = keep_checked_pair(outputs, dest)
+            for count, xml in enumerate(paths, 3):
+                self.assertEqual(xml, dest / f"images-{count}/case.xml")
+                self.assertEqual(xml.read_bytes(), str(count).encode())
+                self.assertEqual((xml.parent / "Images/X.osd").read_bytes(), BODY)
+            with self.assertRaises(ValueError):
+                keep_checked_pair(outputs[::-1], dest)
+            self.assertEqual(paths[0].read_bytes(), b"3")
+
+    def test_missing_second_copy_leaves_no_partial_pair(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            first = root / "first"
+            first.mkdir()
+            (first / "sample.xml").write_bytes(b"sample")
+            with self.assertRaises(FileNotFoundError):
+                keep_checked_pair([first, root / "missing"], root / "result")
+            self.assertEqual(list(root.iterdir()), [first])
+
     def test_explicit_and_implicit_identity(self):
         self.assertFalse(check_image(BODY, BODY, IDENTITY))
         self.assertTrue(check_image(BODY + struct.pack("<B16d", 7, *IDENTITY), BODY, IDENTITY))

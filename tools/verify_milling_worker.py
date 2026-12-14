@@ -9,6 +9,7 @@ from pathlib import Path
 from shutil import copytree
 import struct
 import subprocess
+import sys
 from unittest.mock import patch
 from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
@@ -129,6 +130,24 @@ def sparse_cases(doc, request):
             job["poses"]["placements"] = [dict(nodeId=b["nodeId"], matrixRowMajor=IDENTITY)
                                           for b in reversed(bindings)]
             yield manifest, job
+
+
+def keep_checked_pair(outputs, destination):
+    """Make both copies visible together, after verifying their contents."""
+    if len(outputs) != 2 or destination.exists():
+        raise ValueError("Expected two outputs and a new destination")
+    paths = []
+    with TemporaryDirectory(dir=destination.parent) as temp:
+        pair = Path(temp) / "drafts"
+        for count, output in enumerate(outputs, 3):
+            copy = copytree(output, pair / f"images-{count}")
+            for f in output.rglob("*"):
+                if f.is_file() and f.read_bytes() != (copy / f.relative_to(output)).read_bytes():
+                    raise ValueError("Draft copy changed")
+            xml, = copy.glob("*.xml")
+            paths.append(destination / xml.relative_to(pair))
+        pair.rename(destination)
+    return paths
 
 
 def verify(server, installation, cam_exe, stdio_draft=False, sparse=False, keep_drafts=None):
@@ -278,18 +297,15 @@ def verify(server, installation, cam_exe, stdio_draft=False, sparse=False, keep_
                     raise ValueError("Changed source")
                 outputs.append(output)
             if keep_drafts is not None:
-                keep_drafts.mkdir()
-                for count, output in enumerate(outputs, 3):
-                    copy = copytree(output, keep_drafts / f"images-{count}")
-                    for f in output.rglob("*"):
-                        if f.is_file() and f.read_bytes() != (copy / f.relative_to(output)).read_bytes():
-                            raise ValueError("Draft copy changed")
-                    print("Local draft:", next(copy.glob("*.xml")))
+                for xml in keep_checked_pair(outputs, keep_drafts):
+                    print("Local draft:", xml)
     mode = "stdio draft" if stdio_draft else "worker"
     print(f"MM-09 {mode} passed: two rejections, two machines, seven OSD bodies and transforms")
 
 
 if __name__ == "__main__":
+    # Windows pipes can default to an ANSI code page that cannot represent the XML path.
+    sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("server", "installation", "cam_exe"):
         parser.add_argument(arg, type=Path)
