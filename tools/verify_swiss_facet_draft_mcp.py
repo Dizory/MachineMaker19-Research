@@ -1,12 +1,13 @@
 """Verify pinned synthetic Swiss facet drafts and their saved OSDs over MCP."""
 
 import argparse
+from itertools import product
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from swiss_facet_inputs import DIMENSIONS, MANIFEST_SHA, PINS, SOURCE, prepare
+from swiss_facet_inputs import DEFAULT_BRANCHES, DIMENSIONS, MANIFEST_SHA, PINS, SOURCE, SPLITS, prepare
 from swiss_pair_images import CASES as SAVED_CASES
 from verify_base_points import saved_points
 from verify_layout import compare
@@ -106,6 +107,7 @@ def check_draft(send, root, scratch, request, inputs, occurrences, points, paren
 def check_rejections(send, root, source, request):
     before = inventory(root)
     bindings = request["bindings"]
+    first, second, third = bindings
     shifted = list(FRAME["matrixRowMajor"])
     shifted[3] += 1
     for changes, error in (
@@ -113,8 +115,12 @@ def check_rejections(send, root, source, request):
         (dict(setup=setup(0, 0, thickness=0)), PROFILE),
         (dict(setup=setup(0, 0, thickness=-1)), PROFILE),
         (dict(assemblyToX1=dict(FRAME, matrixRowMajor=shifted)), PROFILE),
-        (dict(bindings=[dict(row, branch=branch) for row, branch in
-                        zip(bindings, ("rotating", "fixed", "rotating"), strict=True)]), PROFILE),
+        (dict(bindings=[dict(row, branch="fixed") for row in bindings]), PROFILE),
+        (dict(bindings=[dict(row, branch="rotating") for row in bindings]), PROFILE),
+        (dict(bindings=[first, second]), PROFILE),
+        (dict(bindings=[first, second, dict(third, nodeId=second["nodeId"])]), PROFILE),
+        (dict(bindings=[first, second, dict(third, nodeId="unrecognized-part")]), PROFILE),
+        (dict(bindings=[first, second, dict(third, branch="unsupported")]), PROFILE),
     ):
         call(send, TOOL, dict(request, **changes), error)
         unchanged(root, before)
@@ -154,7 +160,7 @@ def check_rejections(send, root, source, request):
     unchanged(root, before)
 
 
-def verify_profile(server, version, root, parents, seen, dimension=None):
+def verify_profile(server, version, root, parents, seen, dimension=None, *, branches=DEFAULT_BRANCHES):
     root.mkdir()
     if dimension is None:
         center, thickness, cases = CENTER, 10, CASES
@@ -163,8 +169,10 @@ def verify_profile(server, version, root, parents, seen, dimension=None):
         center, thickness, angles, input_sha, saved_sha = dimension
         cases = (angles,)
         pins, saved_pins = dict(PINS, AxisB=input_sha), dict(SAVED_PINS, AxisB=saved_sha)
+    if branches != DEFAULT_BRANCHES:
+        pins, saved_pins = SPLITS[branches]
     inputs, occurrences, previews = prepare(
-        server, version, root, cases=cases, center=center, thickness=thickness, pins=pins)
+        server, version, root, cases=cases, center=center, thickness=thickness, branches=branches, pins=pins)
     check_inputs(root, inputs, pins)
     work, scratch = root / "STEP inputs", root / "server temp"
     source = work / "pair-distinct.step"
@@ -185,11 +193,12 @@ def verify_profile(server, version, root, parents, seen, dimension=None):
         requests = [(angles, bindings) for angles in cases]
         if dimension is None:
             check_rejections(send, root, source, request)
-            requests.append((CASES[0], bindings[::-1]))
+        if dimension is None or branches != DEFAULT_BRANCHES:
+            requests.append((cases[0], bindings[::-1]))
         for angles, ordered_bindings in requests:
             args = dict(request, setup=setup(*angles, center=center, thickness=thickness),
                         bindings=ordered_bindings)
-            points = preview_groups(occurrences, previews[angles])
+            points = preview_groups(occurrences, previews[angles], branches)
             expected = check_draft(send, root, scratch, args, inputs, occurrences, points,
                                    parents, version, seen, pins, saved_pins)
     unchanged(root, expected)
@@ -201,6 +210,10 @@ def verify(server, version, root):
     verify_profile(server, version, root / "standard", parents, seen)
     for index, dimension in enumerate(DIMENSIONS, start=1):
         verify_profile(server, version, root / f"dimensions {index}", parents, seen, dimension)
+    split_branches = {branches for branches in product(PARENTS, repeat=3) if len(set(branches)) == 2}
+    for branches in sorted(split_branches - {DEFAULT_BRANCHES}):
+        verify_profile(server, version, root / "-".join(branches), parents, seen,
+                       DIMENSIONS[0], branches=branches)
     print(version, len(seen), "Swiss facet drafts, 108 X1 coordinates each, preserved after EOF")
 
 

@@ -5,7 +5,7 @@ from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
 
-from swiss_facet_inputs import PINS, prepare
+from swiss_facet_inputs import DEFAULT_BRANCHES, PINS, prepare
 from swiss_pair_images import CASES
 from verify_base_points import saved_points
 from verify_milling_worker import split_pose
@@ -16,7 +16,7 @@ from verify_swiss_pair_core import check_outputs, run_core
 from verify_swiss_placements_mcp import check_point, transform_point
 
 
-RANGES = (([68], "AxisX1", 0), ([73], "AxisB", 0), ([186], "AxisB", 4))
+PATHS = ([68], [73], [186])
 
 
 def check_inputs(root, inputs, pins=PINS):
@@ -31,13 +31,19 @@ def check_inputs(root, inputs, pins=PINS):
             raise ValueError(f"{parent}: unverified Swiss input")
 
 
-def preview_groups(occurrences, placements):
+def check_stages(pose, before, saved):
+    if pose["ImageStages"] != dict(Before=before, AfterMachine=saved, AfterPath=saved, AfterLoad=saved):
+        raise ValueError(f"{pose['File']}: unexpected image digests by stage {pose['ImageStages']}")
+
+
+def preview_groups(occurrences, placements, branches=DEFAULT_BRANCHES):
     groups = {parent: [] for parent in PINS}
-    for (path, parent, first), row, preview in zip(RANGES, occurrences, placements, strict=True):
+    for path, branch, row, preview in zip(PATHS, branches, occurrences, placements, strict=True):
+        parent = {"fixed": "AxisX1", "rotating": "AxisB"}[branch]
         points = preview["points"]
         if (row["path"] != path or preview["path"] != path or row["nodeId"] != preview["nodeId"]
                 or row["file"] != f"{parent}.osd" or preview["parentId"] != parent
-                or row["firstTriangle"] != first or first * 3 != len(groups[parent])
+                or row["branch"] != branch or row["firstTriangle"] * 3 != len(groups[parent])
                 or row["triangleCount"] != 4 or len(points) != 12):
             raise ValueError("Wrong occurrence range or parent")
         groups[parent].extend(points)
@@ -62,7 +68,7 @@ def verify(server, version, root):
     expected = {case: {p: distinct_points(raw, points[p]) for p, raw in inputs.items()}
                 for case, points in groups.items()}
     check_inputs(root, inputs)
-    run_core(version, root)
+    run_core(version, root, image_stages=True)
     check_inputs(root, inputs)
     # Includes XML hierarchy, file set, pose controls for B and sockets 7 and 11,
     # identity checks and byte equality outside the single matrix record.
@@ -94,6 +100,7 @@ def verify(server, version, root):
                 checked += len(actual)
         if checked != 108:
             raise ValueError("Expected 108 ordered X1 coordinates per case")
+        check_stages(pose, PINS, final_hashes)
     print(version, len(CASES), "Swiss drafts, 108 coordinates each, max X1 error", worst,
           "mm, changed OSD count", changed, "max matrix delta", matrix_error)
     for parent, sha in final_hashes.items():

@@ -13,11 +13,15 @@ param(
     [string] $SwissPairFolder,
     [switch] $SwissAnglePrecision,
     [switch] $SwissDimensionPrecision,
+    [switch] $SwissImageStages,
     [ValidateRange(0,3)] [int] $SwissFacetDimensions,
     [switch] $SwissFixedProbe
 )
 $ErrorActionPreference = 'Stop'
 $facetCase = $PSBoundParameters.ContainsKey('SwissFacetDimensions')
+if ($SwissImageStages -and (!$SwissPairFolder -or $SwissFixedProbe)) {
+    throw 'Image stages require the two synthetic Swiss images'
+}
 if ($facetCase -and (!$SwissPairFolder -or $SwissDimensionPrecision -or $SwissAnglePrecision -or $SwissFixedProbe)) {
     throw 'Select one Swiss facet dimension profile in a separate folder'
 }
@@ -102,7 +106,7 @@ if ($SwissPairFolder) {
         & "$PSScriptRoot/Probe-SwissXml.ps1" -Machine $machine -Folder $folder.FullName `
             -Variant $variants[0].Item2 -Blocks Main -HolderPoses -SocketPairs `
             -Initial $angle -Design $design -PairInputs $inputs -MeasureAngles:$SwissAnglePrecision `
-            -ProbeFixed:$SwissFixedProbe @dimensions
+            -ProbeFixed:$SwissFixedProbe -ImageStages:$SwissImageStages @dimensions
     }
     ConvertTo-Json -InputObject @($rows) -Depth 5 | Set-Content -LiteralPath (Join-Path $output.FullName 'poses.json') -Encoding utf8 -NoNewline
     return

@@ -22,7 +22,7 @@ PARENTS = {"AxisX1": "Schema/AxisY1/AxisX1", "AxisB": "Schema/AxisY1/AxisX1/Axis
 
 
 def run_core(version, root, *, angle_precision=False, dimension_precision=False, fixed_probe=False,
-             facet_dimensions=None):
+             facet_dimensions=None, image_stages=False):
     if facet_dimensions is not None and (angle_precision or dimension_precision or fixed_probe
                                          or facet_dimensions not in range(4)):
         raise ValueError("Select one Swiss facet dimension profile for a separate run")
@@ -36,6 +36,7 @@ def run_core(version, root, *, angle_precision=False, dimension_precision=False,
                     "-MachineMaker", install, "-CamExe", cam, "-SwissPairFolder", root,
                     *(["-SwissAnglePrecision"] if angle_precision else []),
                     *(["-SwissFixedProbe"] if fixed_probe else []),
+                    *(["-SwissImageStages"] if image_stages else []),
                     *(["-SwissFacetDimensions", str(facet_dimensions)] if facet_dimensions is not None else []),
                     *(["-SwissDimensionPrecision"] if dimension_precision else [])],
                    env=env, cwd=root, creationflags=subprocess.CREATE_NO_WINDOW, check=True, timeout=90)

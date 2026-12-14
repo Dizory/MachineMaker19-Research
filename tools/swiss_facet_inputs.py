@@ -37,7 +37,51 @@ DIMENSIONS = (
 )
 
 
-def prepare(server: Path, version: str, root: Path, cases=CASES, *, center=CENTER, thickness=10, pins=PINS):
+DEFAULT_BRANCHES = ("fixed", "rotating", "rotating")
+# In DFS order [68], [73], [186]. Each entry pins both files before and after
+# MachineCore for the first dimension profile, independent of binding row order.
+SPLITS = {
+    ("fixed", "rotating", "rotating"): (
+        dict(AxisX1="eb593b8ec54461a57a36383bbbc904cb568c3b16add7fa1ada1726dea375a5cf",
+             AxisB="da7b49ec3b1e02eb0cf5c63fcd9663c10d53eac9177621f36c5bc737d36f8a08"),
+        dict(AxisX1="4d9e6fcd445441e2164bd8aa1ece428f195ca894b6a9482e569225ff91c6fb99",
+             AxisB="f70c0feb954c1d9905b90527e9a1cb80dcfaae54a3fedaa6eefa2f8a10d2b765"),
+    ),
+    ("rotating", "fixed", "rotating"): (
+        dict(AxisX1="5161070adbedab99d6321d291badeac305f71c9a890ca344859d1837eeeed390",
+             AxisB="603da39015ec609ae35c877ff7ad3cf5280b6746905b750be4f09bc30543981d"),
+        dict(AxisX1="14f8e4e5d21c1d530de5cbb032bebac29943d373af20ddda69af07a0f5ff8915",
+             AxisB="4f2f2f1ee0fb0417baaeac2bf6a94b2f44993222440e157206f344f21032a888"),
+    ),
+    ("fixed", "fixed", "rotating"): (
+        dict(AxisX1="df2df4517b0d91f33d02f8bf445df0345c1dceba2d40dd699752ae93e6e67721",
+             AxisB="bd535c42847572cbe7786e69cfd0172bc2d9c56a4e617926e9880806afb13a1d"),
+        dict(AxisX1="aa4f809874d1ca821778b871cdd70f43347ffcd947cd6db9183e38ed5d6d17a9",
+             AxisB="9e2932a90fd35a21cc3c3c16d40e22711c77c29df7debffcd49fc6bc392e8858"),
+    ),
+    ("rotating", "rotating", "fixed"): (
+        dict(AxisX1="1c9f5e284e1d310847d88cdde34502a3aeac96679a644e0bb3c4783c30c1f2bb",
+             AxisB="7c4aaf78ffed088c2a9e8348429cb4b34ad4c66e93b94f37b2f03f977c47e15f"),
+        dict(AxisX1="4d99e32d203f96886696d61ac9a0aa6866ca8a2171e6c1f14f8e080f33cf661e",
+             AxisB="6171233ba522e7f3d5dea4625e9061470ea6d2080e21ad0921aaae7a6b214967"),
+    ),
+    ("fixed", "rotating", "fixed"): (
+        dict(AxisX1="948307fd19083d7ae0965d728c1f36e371f8cd5a011c1b90a4046f15fca9bcac",
+             AxisB="b0a34393f09df68156786f59025d1064c73dcd45a88aa22ac6d8b7afd9e5359f"),
+        dict(AxisX1="1c3e6fc61bba681db133369893f40ae295af489546c83c376493766a169aeb47",
+             AxisB="4c0e0b0b97c8e186e10cf45e5378339aad58f6edfbc94e51f5eba9470f46cc1e"),
+    ),
+    ("rotating", "fixed", "fixed"): (
+        dict(AxisX1="879efcd0ac856a9422caf3e9a85bc626c027e52385c33745a821776e4c4fb248",
+             AxisB="4f7ca89dcf593dc34a1c237979a8f7848893e653c1a4bc9ca90487b18474ca6c"),
+        dict(AxisX1="70f65307d20dede00dc0883321cbe58056085b055e9b710c76eb9d69c82d39ac",
+             AxisB="f90566dff7b12b2768bfad25b8542083f3f3458d416af84ed32f2d9bbfd01562"),
+    ),
+}
+
+
+def prepare(server: Path, version: str, root: Path, cases=CASES, *, center=CENTER, thickness=10,
+            pins=PINS, branches=DEFAULT_BRANCHES):
     """Stage two verified OSDs and return their bytes, occurrences, and placements by angle."""
     if version not in VERSIONS:
         raise ValueError(f"Unsupported fixture version: {version!r}")
@@ -57,8 +101,10 @@ def prepare(server: Path, version: str, root: Path, cases=CASES, *, center=CENTE
     leaves = [node for node in nodes if node["model"] is not None]
     if [node["path"] for node in leaves] != [[68], [73], [186]]:
         raise ValueError("Unexpected pair-distinct occurrence paths or order")
+    if branches not in SPLITS or set(pins) != set(PINS):
+        raise ValueError("Expected a complete mixed assignment and two image pins")
     bindings = [dict(nodeId=node["nodeId"], branch=branch) for node, branch in
-                zip(leaves, ("fixed", "rotating", "rotating"), strict=True)]
+                zip(leaves, branches, strict=True)]
 
     work, scratch = root / "STEP inputs", root / "server temp"
     work.mkdir()

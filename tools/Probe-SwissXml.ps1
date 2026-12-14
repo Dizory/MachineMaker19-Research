@@ -2,7 +2,8 @@
 # Invoked by Probe-GenericLayouts.ps1 -SwissRoundTrip after setting up the host.
 param($Machine, [string] $Folder, [string] $Variant, [string] $Triangle, [switch]$RenameB, [string] $Blocks,
       [switch] $HolderPoses, [double] $Initial, [double] $Design, [switch] $SocketPairs, [double] $Thickness = 10,
-      [string] $PairInputs, [switch] $MeasureAngles, [double[]] $MeasureCenter, [switch] $ProbeFixed)
+      [string] $PairInputs, [switch] $MeasureAngles, [double[]] $MeasureCenter, [switch] $ProbeFixed,
+      [switch] $ImageStages)
 $ErrorActionPreference = 'Stop'
 if ($MeasureAngles -and (!$PairInputs -or !$HolderPoses)) { throw 'Expected a Pair angle probe' }
 if ($MeasureCenter -and (!$PairInputs -or !$HolderPoses -or !$SocketPairs -or $MeasureCenter.Length -ne 3)) {
@@ -124,13 +125,27 @@ foreach ($node in $Machine.Nodes) {
     [IO.File]::Copy($Triangle,$target)
     $node.VisualModel.FileName = $target
 }
+if ($ImageStages) {
+    function Get-SwissImageHashes {
+        $hashes = @{}
+        foreach ($parent in 'AxisX1','AxisB') {
+            $file = Join-Path $images "$parent.osd"
+            $hashes[$parent] = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+        return $hashes
+    }
+    $stages = [ordered]@{ Before = Get-SwissImageHashes }
+}
 [void]$swissData::SaveSwiss2FBMachine($schema, $presenter)
+if ($ImageStages) { $stages.AfterMachine = Get-SwissImageHashes }
 if (!$writer::SaveToPath($save.GetResultSCCollection(), $path)) { throw "Save failed for $path" }
+if ($ImageStages) { $stages.AfterPath = Get-SwissImageHashes }
 $doc = [xml][IO.File]::ReadAllText($path)
 if (!$writer::CheckSchemeContentHash($doc)) { throw "Invalid hash in $path" }
 $load.Start()
 $load.SetSCCollectionItems($reader::LoadSCCollectionItemsFromPath($path), $path)
 $mechanisms = $swissData::LoadSwissTypeMachineFromXML($load).GetAwaiter().GetResult()
+if ($ImageStages) { $stages.AfterLoad = Get-SwissImageHashes }
 $restored = $mechanisms[0].GetNodeByNodeType([Assets.Scripts.Model.Mechanisms.SwissTypeMachine+STM_NodeType]::B)
 $joint = $restored.GetIncomingMovableConnection()
 $position = $restored.Location.Value.Position
@@ -263,6 +278,7 @@ if ($Blocks) {
             File = $path
         }
         if ($ProbeFixed) { $pose.FixedReport = $fixedReport }
+        if ($ImageStages) { $pose.ImageStages = $stages }
         if ($MeasureAngles) {
             $pose.Requested = @($Initial, $Design)
             $pose.Assigned = $assignedAngles

@@ -181,6 +181,8 @@
 
 ## MM-08 · Ручная B в Swiss Type A (X2 - Y)
 
+В [MachineMakerMcp 82c6571](https://github.com/Dizory/MachineMakerMcp/commit/82c65716948fbc785aa58cc9b415cba7ae5cf178) [доступны все шесть распределений](contracts/swiss/MM-08.md#распределение-трёх-вхождений-между-x1-и-b) трёх вхождений pair-distinct между двумя непустыми ветвями. Порядок записей `bindings` можно менять. На каждой версии через stdio сверены 26 черновиков и 27 отказов. Вслед за [наблюдением Андрея](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7708722545) проверили момент изменения OSD. На 19.11.0 и 20.4.1 итоговые хеши получены уже после `SaveSwiss2FBMachine`.
+
 В [MachineMakerMcp d566209](https://github.com/Dizory/MachineMakerMcp/commit/d5662094c5245d284c184a2440137c5dbfd820a6) у `create_swiss_facet_draft` [центр B и толщина блока](contracts/swiss/MM-08.md#центр-b-и-толщина-блока-в-контрольном-черновике) задаются в мм. Проверены четыре дополнительных набора размеров для pair-distinct. На 19.11.0 и 20.4.1 через stdio получили по 16 черновиков и по 22 отказа без изменения файлов. Условия по сборке, позе и привязкам сохраняются.
 
 В [MachineMakerMcp 08965e6](https://github.com/Dizory/MachineMakerMcp/commit/08965e6c23a67978dda4cf3dfa14496df7be174a) [дробные углы и отрицательная разность](contracts/swiss/MM-08.md#дробные-углы-контрольного-черновика) доступны для `create_swiss_facet_draft`. Каждый угол от 0 до 90° должен точно сохраняться в Single и XML. На обеих версиях проверили по 13 опытов MachineCore и по 12 черновиков через stdio. Контрольный STEP, центр, толщина, поза сборки, распределение вхождений и хеши OSD прежние.
