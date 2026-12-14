@@ -7,6 +7,7 @@ from pathlib import Path
 import struct
 
 from osd_exchange_fixture import fixture as exchange_fixture
+from swiss_joint_reference import check_joint_result, joint_spec
 from verify_layout import compare
 from verify_milling_worker import split_pose
 from verify_step_import_mcp import stdio_session
@@ -150,7 +151,7 @@ def check_local_images(result, key, directory, files, sources, role_key, frame, 
 
 
 def verify(server, installation, scratch, empty_x1=False, check_axes=False, spindles=False, empty_c2=False,
-           *, node_images=None):
+           *, node_images=None, check_joints=False):
     rotating = bytearray(exchange_fixture())
     _, _, offset = split_pose(rotating)
     require(offset is not None, "Missing source Matrix")
@@ -160,12 +161,13 @@ def verify(server, installation, scratch, empty_x1=False, check_axes=False, spin
     return assemble_pair(server, installation, scratch, (fixed, bytes(rotating)),
                          setup(45.25, 12.5, center=[12.5, -25.25, 37.75]), ASSEMBLY_TO_X1,
                          empty_x1=empty_x1, spindles=spindles, empty_c2=empty_c2, node_images=node_images,
-                         check_axes=check_axes, check_variants=True)
+                         check_axes=check_axes or check_joints, check_variants=not check_joints,
+                         check_joints=check_joints)
 
 
 def assemble_pair(server, installation, scratch, head_images, setup_value, assembly_to_x1, *,
                   empty_x1=False, spindles=False, empty_c2=False, node_images=None,
-                  check_axes=False, check_variants=False):
+                  check_axes=False, check_variants=False, check_joints=False):
     """Create one synthetic package. Only the original regression also requests comparison variants."""
     spindles = spindles or empty_c2
     scratch.mkdir()
@@ -247,8 +249,17 @@ def assemble_pair(server, installation, scratch, head_images, setup_value, assem
             expected_axes.append(dict(role="Y2", parentRole="Base", axis="Y2", connection="Linear",
                                       directionInBaseAtHome=[1, 0, 0], units="mm", min=0, max=1000,
                                       limitsEnabled=True, control="Continues"))
+            if check_joints:
+                angles = (setup_value["initialDeg"], setup_value["designDeg"])
+                expected_axes = joint_spec(expected_axes, *angles)
             result = call(send, ASSEMBLE, **request, expectedAxes=expected_axes)
             check_axis_comparison(result, True, "matching axes", 9)
+            if check_joints:
+                check_joint_result(result, *angles)
+                wrong = joint_spec(expected_axes, *angles, mismatch=True)
+                mismatch = call(send, ASSEMBLE, **request, expectedAxes=wrong)
+                check_fields(ASSEMBLY_FLAGS, mismatch, "joint mismatch")
+                check_joint_result(mismatch, *angles, mismatch=True)
             if check_variants:
                 incorrect_fields = {"B": dict(parentRole="Y1"), "C2": dict(directionInBaseAtHome=[0, 0, 1]),
                                     "Y2": dict(directionInBaseAtHome=[-1, 0, 0])}
@@ -322,7 +333,9 @@ if __name__ == "__main__":
     parser.add_argument("scratch", type=Path, help="New directory for package, assembly, and receipt")
     parser.add_argument("--empty-x1", action="store_true", help="Keep a metadata-only OSD on AxisX1")
     parser.add_argument("--audit", action="store_true", help="Pass the returned auditArguments to a fresh MCP session")
-    parser.add_argument("--check-axes", action="store_true", help="Compare matching and mismatched axis specifications")
+    checks = parser.add_mutually_exclusive_group()
+    checks.add_argument("--check-axes", action="store_true", help="Compare matching and mismatched axis specifications")
+    checks.add_argument("--check-joints", action="store_true", help="Compare nine axes and vary five joint settings")
     parser.add_argument("--spindles", action="store_true", help="Verify explicit axis-local images for C1 and C2")
     parser.add_argument("--empty-c2", action="store_true", help="Use spindle images with a metadata-only C2")
     parser.add_argument("--node-images", choices=("all", "partial"),
@@ -331,7 +344,7 @@ if __name__ == "__main__":
     scratch = args.scratch.resolve()
     result = verify(args.server.resolve(strict=True), args.installation.resolve(strict=True), scratch,
                     empty_x1=args.empty_x1, check_axes=args.check_axes, spindles=args.spindles,
-                    empty_c2=args.empty_c2, node_images=args.node_images)
+                    empty_c2=args.empty_c2, node_images=args.node_images, check_joints=args.check_joints)
     if args.audit:
         with stdio_session(args.server.resolve(strict=True), scratch, scratch, scratch) as send:
             check_handoff(send, result)
