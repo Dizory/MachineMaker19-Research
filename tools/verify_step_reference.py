@@ -14,12 +14,35 @@ from verify_layout import EXAMPLE, load, stdio_session
 from verify_milling_files import verify_inventory
 from verify_milling_files_mcp import check
 from verify_milling_worker import IDENTITY, check_image, split_pose
-from verify_reference_points import ZERO, add, sub, translation
+from verify_reference_layout import transform
+from verify_reference_points import ZERO, add, pose as offset_matrix, sub, translation
 from verify_reference_recheck import axis_y, compare_axis_y
 from verify_reference_recheck_mcp import TOOL, check_report
 from verify_step_fixed_pin import call, compare_orders, snapshot
 from verify_step_nested import TARGETS, controls
+from verify_step_pair import primitives
 from verify_step_reorder import read_case
+
+
+def check_corner(data, saved, label, parent, nodes):
+    """Second spindle reference, including @anzory's CA/DA controls from Research #1, 7699856917."""
+    examples = {
+        "CA": ((111, -28, 58), (146, -118, -7), (-14, 32, -422)),
+        "CB": ((86, -41, 69), (121, -131, 4), (-39, 19, -411)),
+        "DA": ((-69, 87, 37), (-194, 147, -443), (-194, 147, -443)),
+        "DB": ((-94, 76, 24), (-219, 136, -456), (-219, 136, -456)),
+    }
+    point, local, world = examples[label]
+    surface, lines, _ = primitives(data)
+    if (controls(label)[0] != point or surface.count(point) != 3
+            or lines.count(point) != {10: 0, 14: 3}[nodes]):
+        raise ValueError(f"Unexpected control vertex count in {label}")
+    m = split_pose(saved)[1]
+    p = offset_matrix(parent)
+    product = [sum(p[4*i+k] * m[4*k+j] for k in range(4)) for i in range(4) for j in range(4)]
+    if (product != offset_matrix((-125, 60, -480)) or transform(m, point) != local
+            or transform(product, point) != world):
+        raise ValueError(f"Unexpected control transform in {label}")
 
 
 def review(send, case, ref):
@@ -110,7 +133,10 @@ def inspect(send, root, draft, case, job, routes, sample):
         if sha256(raw).hexdigest() != case.hashes[key] or not check_image(saved, split_pose(raw)[0], pose["matrixRowMajor"]):
             raise ValueError("Changed source or missing Matrix")
         label = case.labels[key]
-        actual = [add(p, delta if target == "X" else ZERO) for p in saved_points(saved, [])]
+        parent = delta if target == "X" else ZERO
+        if sample["comment"] == "7696838427":
+            check_corner(raw, saved, label, parent, len(case.nodes))
+        actual = [add(p, parent) for p in saved_points(saved, [])]
         expected = [sub(p, ref["spindleFace"]) for p in saved_points(raw, [])]
         if not set(sub(p, ref["spindleFace"]) for p in controls(label)).issubset(expected):
             raise ValueError("Missing control corners")
