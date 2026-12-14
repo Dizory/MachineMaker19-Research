@@ -5,12 +5,44 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 from unittest.mock import patch
 from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
 
+from scan_osd import V2_SIZES
 from verify_layout import EXAMPLE, load, stdio_session
+
+
+def split_pose(data):
+    """Return non-matrix bytes, the optional v2 pose in row order and its payload offset."""
+    if len(data) < 105 or b"OpenGL stream file (version 2.00)" not in data[:100]:
+        raise ValueError("Expected OSD v2")
+    offset = 105
+    body, pose, start = data, None, None
+    while offset < len(data):
+        code = data[offset]
+        if code >= len(V2_SIZES) or offset + 1 + V2_SIZES[code] > len(data):
+            raise ValueError(f"Invalid record at {offset}")
+        end = offset + 1 + V2_SIZES[code]
+        if code == 7:
+            if pose is not None:
+                raise ValueError("Multiple OSD matrices")
+            body = data[:offset] + data[end:]
+            start = offset + 1
+            columns = struct.unpack_from("<16d", data, start)
+            pose = [columns[4*c+r] for r in range(4) for c in range(4)]
+        offset = end
+    return body, pose, start
+
+
+def check_image(data, body, expected):
+    saved, pose, _ = split_pose(data)
+    if saved != body:
+        raise ValueError("Changed OSD content outside matrix")
+    if pose is None or not all(abs(x-y) <= 1e-8 for x, y in zip(pose, expected, strict=True)):
+        raise ValueError("Incorrect stored OSD pose")
 
 
 def check_template(machine, targets):
@@ -55,7 +87,18 @@ def check_template(machine, targets):
 
 
 def verify(server, installation, cam_exe, stdio_draft=False):
-    source = (installation.parent / "Machines/Schemas/Abstract/Images/LowerEDMHead.osd").read_bytes()
+    library = installation.parent / "Machines/Schemas/Abstract/Images"
+    slide = (library / "LowerEDMHead.osd").read_bytes()
+    head = (library / "WaterJetNozzle.osd").read_bytes()
+    # Give the nozzle a known prior rotation and translation on a private copy.
+    body, _, start = split_pose(head)
+    if split_pose(slide)[1] is not None or start is None or body == slide:
+        raise ValueError("Unexpected local OSD fixtures")
+    old_pose = [0, -1, 0, 17, 1, 0, 0, -23, 0, 0, 1, 12, 0, 0, 0, 1]
+    encoded = struct.pack("<16d", *(old_pose[4*r+c] for c in range(4) for r in range(4)))
+    head = head[:start] + encoded + head[start+len(encoded):]
+    sources = {"images/slide.osd": slide, "images/head.osd": head}
+    bodies = {"images/slide.osd": slide, "images/head.osd": body}
     with TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
         env = dict(os.environ, MM19_HOME=str(installation), MM_CAM_EXE=str(cam_exe),
@@ -64,6 +107,7 @@ def verify(server, installation, cam_exe, stdio_draft=False):
         doc["diagnostics"] = []
         (root / "images").mkdir()
         for model in doc["models"]:
+            source = sources[model["path"]]
             (root / model["path"]).write_bytes(source)
             model["sha256"] = sha256(source).hexdigest()
         path = root / "case.mm.json"
@@ -113,6 +157,9 @@ def verify(server, installation, cam_exe, stdio_draft=False):
         reused = deepcopy(request)
         reused["layout"]["bindings"][1]["target"] = "X"
         with patch.dict(os.environ, env), stdio_session(server, installation, timeout=120) as send:
+            reply = send("tools/call", dict(name="inspect_osd", arguments=dict(path=str(root / "images/head.osd"))))
+            if json.loads(reply["content"][0]["text"])["matrixRowMajor"] != old_pose:
+                raise ValueError("Unexpected input pose")
             if stdio_draft:
                 tools = send("tools/list", {})["tools"]
                 tool = next(t for t in tools if t["name"] == "create_milling_draft")
@@ -132,24 +179,27 @@ def verify(server, installation, cam_exe, stdio_draft=False):
                     request["poses"]["placements"].append(dict(
                         nodeId="", matrixRowMajor=[1, 0, 0, -10, 0, 0, -1, 50, 0, 1, 0, 60, 0, 0, 0, 1]))
                     path.write_text(json.dumps(doc), encoding="utf-8")
+                manifest = path.read_bytes()
                 output = run(request)
                 if any(f.read_bytes() != content for f, content in prior.items()):
                     raise ValueError("Previous draft changed")
                 prior = {f: f.read_bytes() for f in output.rglob("*") if f.is_file()}
                 targets = {b["nodeId"]: b["target"] for b in request["layout"]["bindings"]}
+                models = {n["id"]: n["model"] for n in doc["nodes"]}
                 files = list((output / "Images").glob("*.osd"))
                 if len(files) != count or len({sha256(f.read_bytes()).digest() for f in files}) != count:
                     raise ValueError("Unexpected number of distinct images")
                 for pose in request["poses"]["placements"]:
                     image = output / "Images" / (targets[pose["nodeId"]] + ".osd")
+                    check_image(image.read_bytes(), bodies[models[pose["nodeId"]]], pose["matrixRowMajor"])
                     reply = send("tools/call", dict(name="inspect_osd", arguments=dict(path=str(image))))
                     actual = json.loads(reply["content"][0]["text"])["matrixRowMajor"]
                     if not all(abs(x-y) <= 1e-8 for x, y in zip(actual, pose["matrixRowMajor"], strict=True)):
                         raise ValueError("Incorrect image transform")
-                if any((root / m["path"]).read_bytes() != source for m in doc["models"]) or load(path) != doc:
+                if any((root / f).read_bytes() != data for f, data in sources.items()) or path.read_bytes() != manifest:
                     raise ValueError("Changed source")
     mode = "stdio draft" if stdio_draft else "worker"
-    print(f"MM-09 {mode} passed: two rejections, two machines, seven image transforms")
+    print(f"MM-09 {mode} passed: two rejections, two machines, seven OSD bodies and transforms")
 
 
 if __name__ == "__main__":
