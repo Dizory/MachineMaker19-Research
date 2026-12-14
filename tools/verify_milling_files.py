@@ -192,7 +192,7 @@ def materialize(root, payloads):
             stream.write(data)
 
 
-def verify():
+def verify(check_copy=None):
     baseline, payloads = pinned()
     raw = LIST.read_bytes()
     if parse(raw) != baseline:
@@ -222,6 +222,8 @@ def verify():
             result = compare(root, parse(raw))
             expected = dict(matches=name == "copy", missing=sorted(absent), changed=sorted(replacements),
                             extra=sorted(additions))
+            if check_copy is not None:
+                check_copy(root, parse(raw), expected)
             if result != expected or entries(root).keys() != data.keys() or any(
                     (root / k).read_bytes() != v for k, v in data.items()):
                 raise ValueError(name)
