@@ -73,9 +73,13 @@ function Test-CollectionWrite($items,$stage,$useTemplates,$pass) {
     Copy-Item -LiteralPath "$folder/Preview.bmp" -Destination $directory
     $output=Join-Path $directory $xmlName
     if (!$writer::SaveToPath($items,$output)) {throw 'collection write failed'}
-    $expected=if ($pass -eq 1) {'f2079e2e4abaaf70d7902bbdd9ee787394397cb9b937a84e6c25ae9d6668d45d'}
-              else {'8fd7aded219c1b8e5fc85b4cb6356b45633078472584eda6f5e7316fd083cec1'}
-    $size=if ($pass -eq 1) {7888} else {7939}
+    $expected=switch ($pass) {
+        0 {'b4c61721263b12fe24c28b1f2000be7489ef08f7edd020c0254cfe0b48f83f45'}
+        1 {'f2079e2e4abaaf70d7902bbdd9ee787394397cb9b937a84e6c25ae9d6668d45d'}
+        2 {'8fd7aded219c1b8e5fc85b4cb6356b45633078472584eda6f5e7316fd083cec1'}
+        default {throw 'unknown collection variant'}
+    }
+    $size=@(7837,7888,7939)[$pass]
     if ((Get-Item -LiteralPath $output).Length -ne $size -or (Get-FileHash -LiteralPath $output).Hash -ne $expected) {
         throw "unexpected bytes at $stage"
     }
@@ -98,10 +102,24 @@ function Test-CollectionWrite($items,$stage,$useTemplates,$pass) {
     }
     if ($stage -eq 'raw') {
         Test-CollectionWrite ($loader::LoadSCCollectionItemsFromPath($output,$useTemplates)) 'second' $useTemplates 2
+    } elseif ($stage -eq 'selected') {
+        Test-SelectedMachine $output 'selected-again'
     }
 }
 
+function Test-SelectedMachine($sourcePath,$stage) {
+    # Read the intact two-item fixture. Export only the machine selected by a fresh session.
+    # This single-machine control is not a general way to preserve collections with extra types.
+    $all=$loader::LoadSCCollectionItemsFromPath($sourcePath,$false)
+    Assert-CollectionItems $all 2
+    $session=New-ReadSession $all $sourcePath
+    $selected=[Collections.Generic.List[Assets.Scripts.Model.MachineScheme.SCType]]::new()
+    $selected.Add($session.MachineCollectionItem)
+    Test-CollectionWrite $selected $stage $false 0
+}
+
 try {
+    Test-SelectedMachine $path 'selected'
     foreach ($useTemplates in $true,$false) {
         Test-CollectionWrite ($loader::LoadSCCollectionItemsFromPath($path,$useTemplates)) 'raw' $useTemplates 1
         foreach ($stage in 'session','mechanism') {
