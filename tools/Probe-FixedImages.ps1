@@ -11,6 +11,7 @@ param(
     [switch] $OccurrencePlan,
     [switch] $ReadTransferred,
     [switch] $ReferencePlan,
+    [switch] $CollisionPairProbe,
     [ValidateSet('Control','Fresh','Fields','Reference','Full','Selective','FullMarked','SelectiveMarked','SelectiveEditor')]
     [string] $CardCase
 )
@@ -78,6 +79,12 @@ $writer=[Assets.Scripts.Serialization.MachineScheme.MachineSchemeSerializer]
 $conv=[Assets.Scripts.Serialization.MachineScheme.MachineSchemeDataConverter]
 $data=[Assets.Scripts.Serialization.MachineScheme.MachineSchemeData.MillingMachineData]
 $ext=[Assets.Scripts.Model.MachineScheme.SCTypeExtensions]
+
+if ($CollisionPairProbe) {
+    if ($ReadTransferred -or $OccurrencePlan -or $ReferencePlan -or $CardCase) {throw 'isolated collision probe only'}
+    . "$PSScriptRoot/Test-CollisionPair.ps1"
+    return
+}
 
 function Get-ReferenceFrame($mechanism) {
     $frames=[ordered]@{}
