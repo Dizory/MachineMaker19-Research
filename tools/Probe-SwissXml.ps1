@@ -3,8 +3,15 @@
 param($Machine, [string] $Folder, [string] $Variant, [string] $Triangle, [switch]$RenameB, [string] $Blocks,
       [switch] $HolderPoses, [double] $Initial, [double] $Design, [switch] $SocketPairs, [double] $Thickness = 10,
       [string] $PairInputs, [switch] $MeasureAngles, [double[]] $MeasureCenter, [switch] $ProbeFixed,
-      [switch] $ImageStages, [switch] $HolderStages, [ValidateRange(0,2)] [int] $HolderProfile)
+      [switch] $ImageStages, [switch] $HolderStages, [ValidateRange(0,2)] [int] $HolderProfile,
+      $SpindleBuild)
 $ErrorActionPreference = 'Stop'
+$imageRoles = @('X1','B')
+if ($SpindleBuild) {
+    if (!$PairInputs -or !$HolderPoses -or !$SocketPairs -or $Blocks -ne 'Main' -or
+        $ProbeFixed -or $RenameB -or $Variant -cne 'Type A (X2 - Y)') { throw 'Unexpected spindle setup' }
+    $imageRoles += 'C1','C2'
+}
 if ($MeasureAngles -and (!$PairInputs -or !$HolderPoses)) { throw 'Expected a Pair angle probe' }
 if ($MeasureCenter -and (!$PairInputs -or !$HolderPoses -or !$SocketPairs -or $MeasureCenter.Length -ne 3)) {
     throw 'Expected three coordinates for the Pair dimension probe'
@@ -124,7 +131,7 @@ foreach ($node in $Machine.Nodes) {
             if ($node -notin $fixedChildren) { continue }
             $name = "$($node.Name).osd"
         } else {
-            if ($role -notin 'X1','B') { continue }
+            if ($role -notin $imageRoles) { continue }
             $name = "Axis$role.osd"
         }
         $target = Join-Path $images $name
@@ -154,12 +161,28 @@ if ($HolderStages) {
     $holderStates = [ordered]@{ Before = & $holderReader -Machine $Machine }
 }
 [void]$swissData::SaveSwiss2FBMachine($schema, $presenter)
+if ($SpindleBuild) {
+    $metadata = [Assets.Scripts.Serialization.MachineScheme.MachineSchemeData.MachineMakerData]
+    $metadata::SetMachineMakerData($collection,$SpindleBuild.bundleVersion,$SpindleBuild.isNightBuildVersion)
+}
 if ($HolderStages) { $holderStates.AfterMachine = & $holderReader -Machine $Machine }
 if ($ImageStages) { $stages.AfterMachine = Get-SwissImageHashes }
 if (!$writer::SaveToPath($save.GetResultSCCollection(), $path)) { throw "Save failed for $path" }
 if ($ImageStages) { $stages.AfterPath = Get-SwissImageHashes }
 $doc = [xml][IO.File]::ReadAllText($path)
 if (!$writer::CheckSchemeContentHash($doc)) { throw "Invalid hash in $path" }
+if ($SpindleBuild) {
+    $profile = $doc.SelectSingleNode("/SCCollection/SCType[@Type='SwissLathe2ChannelTemplate' and @ID='$id']")
+    $links = @{ X1='AxisY1/AxisX1'; B='AxisY1/AxisX1/AxisB'; C1='AxisZ1/AxisC1'; C2='AxisX2/AxisZ2/AxisC2' }
+    if ($profile.GUID.DefaultValue -cne $guid -or $doc.SelectNodes('//ImageFile').Count -ne 4 -or
+        $profile.SelectSingleNode("SCType[@ID='MachineMakerVersion']").DefaultValue -cne $SpindleBuild.bundleVersion) {
+        throw 'Unexpected spindle XML'
+    }
+    foreach ($key in $links.Keys) {
+        $link = $profile.SelectSingleNode("Schema/$($links[$key])/ImageFile")
+        if ($link.DefaultValue -cne "Images\Axis$key.osd") { throw "Expected a direct ImageFile on $key" }
+    }
+}
 $load.Start()
 $load.SetSCCollectionItems($reader::LoadSCCollectionItemsFromPath($path), $path)
 $mechanisms = $swissData::LoadSwissTypeMachineFromXML($load).GetAwaiter().GetResult()
@@ -198,7 +221,7 @@ foreach ($source in $Machine.Nodes) {
     if ($ProbeFixed -and $source -in $fixedChildren) { continue }
     $target = $mechanisms[0].GetNodeByNodeType($Machine.GetNodeTypeByNode($source))
     $expectedAddress = if ($RenameB -and $source -eq $axis) { 'B' } else { $source.AxisParameters.Address }
-    $assigned = !$ProbeFixed -and (!$PairInputs -or [string]$Machine.GetNodeTypeByNode($source) -in 'X1','B')
+    $assigned = !$ProbeFixed -and (!$PairInputs -or [string]$Machine.GetNodeTypeByNode($source) -in $imageRoles)
     if (!$target -or $expectedAddress -ne $target.AxisParameters.Address -or
         $source.GetParent().AxisParameters.Address -ne $target.GetParent().AxisParameters.Address -or
         ($assigned -and ($target.VisualModel.FileName -ne $source.VisualModel.FileName -or ![IO.File]::Exists($target.VisualModel.FileName))) -or
@@ -212,6 +235,17 @@ foreach ($source in $Machine.Nodes) {
         if ($d.X -ne $dd.X -or $d.Y -ne $dd.Y -or $d.Z -ne $dd.Z) {
             throw "Direction mismatch for $Variant at $($source.Name) $d vs $dd"
         }
+    }
+}
+if ($SpindleBuild) {
+    if ($ext::GetChildByType($load.MachineCollectionItem,'GUID').DefaultValue -cne $guid -or
+        $ext::GetChildByType($load.MachineCollectionItem,'Name').DefaultValue -cne $id) { throw 'Machine identity changed' }
+    return [pscustomobject]@{
+        folder = $Folder
+        xmlPath = $path
+        xmlSha256 = (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant()
+        frames = & "$PSScriptRoot/Read-SwissAssemblyFrames.ps1" -Machine $mechanisms[0]
+        images = & "$PSScriptRoot/Read-SwissSpindleImages.ps1" -Machine $mechanisms[0] -Folder $Folder
     }
 }
 $maxError = 0
