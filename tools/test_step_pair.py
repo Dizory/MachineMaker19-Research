@@ -3,7 +3,7 @@ from hashlib import sha256
 import unittest
 
 from step_pair import POINTS, step_assembly
-from verify_base_points import tetrahedron
+from verify_base_points import EXAMPLE, tetrahedron
 from verify_milling_worker import IDENTITY
 from verify_step_pair import geometry, transform
 from verify_step_units import measure
@@ -12,6 +12,7 @@ from verify_step_units import measure
 class StepPairTests(unittest.TestCase):
     def test_one_definition_two_placements(self):
         data = step_assembly()
+        self.assertEqual((EXAMPLE / "pair.step").read_bytes(), data)
         self.assertEqual(sha256(data).hexdigest(), "ba441a7c8096fdaf5e0a82a1860688ba11be547af091eb50131e10b2ef5db2e0")
         self.assertEqual(data.count(b"=FACETED_BREP("), 1)
         self.assertEqual(data.count(b"=NEXT_ASSEMBLY_USAGE_OCCURRENCE("), 2)
