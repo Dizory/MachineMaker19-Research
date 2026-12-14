@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from step_confirmation import digest
 from step_pair import step_assembly
+from verify_base_points import saved_points
 from verify_fixed_plan import plan_images
 from verify_fixed_transfer import snapshot
 from verify_layout import EXAMPLE, load
@@ -19,10 +20,12 @@ from verify_nested_layout import prepare
 from verify_pair_draft_geometry import pair_geometry
 from verify_reference_draft import verify_output
 from verify_reference_layout import localize
+from verify_reference_points import add, sub
 from verify_step_confirmation import controls, reviewed
 from verify_step_confirmation_mcp import confirm
 from verify_step_csharp_transfer import inspect_copy
 from verify_step_fixed_pin import call, compare_orders
+from verify_step_geometry_mcp import expected_geometry, inspect
 from verify_step_import_mcp import import_step, stdio_session, verify_fixture
 from verify_step_mcp_units import PINS
 from verify_step_nested import identify
@@ -65,6 +68,38 @@ def check_copy(send, folder, version, kind, saved, sample):
     return count
 
 
+def check_peer_dc(send, receipt, case, models):
+    # Independent Twin DC centimetre export by @anzory, Research #1 comment 7703537210.
+    rows = expected_geometry(receipt, dict(nodes=case.nodes), models, "20", "DC", 10)
+    inspect(send, dict(path=receipt["manifestPath"], manifestSha256=receipt["manifestSha256"]), rows)
+    ca = rows["occurrences"][2]
+    if (len(case.nodes) != 14 or ca["min"] != [1110, -280, 580] or ca["max"] != [1160, -210, 690]
+            or ca["extent"] != [50, 70, 110] or len(ca["points"]) != 10
+            or (ca["surfaceVertices"], ca["lineVertices"]) != (24, 28)):
+        raise ValueError("Twin DC centimetre geometry differs from peer controls")
+
+
+def check_peer_draft(folder, saved, models):
+    if saved["axis"] != [-160, 150, -415]:
+        raise ValueError("Unexpected AxisY offset")
+    count = 0
+    for data in models.values():
+        label, _, _ = identify(data, 10)
+        local = saved_points((folder / saved["images"][label]).read_bytes(), [])
+        offset = saved["axis"] if label.startswith("C") else (0, 0, 0)
+        base = [add(p, offset) for p in local]
+        direct = [sub(p, saved["ref"]["spindleFace"]) for p in saved_points(data, [])]
+        if base != direct:
+            raise ValueError(f"Twin DC {label}: axis chain and direct coordinates disagree")
+        count += 3 * len(base)
+        if label == "CA" and ((1145, -370, 515) not in local
+                              or not {(985, -220, 100), (1035, -220, 100)}.issubset(base)):
+            raise ValueError("Twin DC control edge differs from peer coordinates")
+    if count != 624:
+        raise ValueError("Incomplete Twin DC comparison")
+    print("7703537210 Twin DC cm, CA local and Base edge, 624 Base coordinates verified")
+
+
 def write(send, version, kind, unit, source, root, scratch, sample, allocated):
     step = root / f"{kind}-{unit}.step"
     with step.open("xb") as stream:
@@ -76,11 +111,15 @@ def write(send, version, kind, unit, source, root, scratch, sample, allocated):
     original = Path(receipt["manifestPath"])
     allocated.add(original.parent)
     before = snapshot(original.parent)
+    peer_models = None
     if kind in PINS:
         rows, args = controls(send, version, kind, receipt, scratch, source)
     else:
         case, args = verify_fixture(send, receipt, scratch, source, version, kind, twin_scale=SCALES[unit])
         rows = case.rows
+        if (version, kind, unit, sample["comment"]) == ("20", "DC", "cm", "7696838427"):
+            peer_models = {row["model"]: (original.parent / row["model"]).read_bytes() for row in rows}
+            check_peer_dc(send, receipt, case, peer_models)
     path, pin = confirm(send, receipt, before, scratch, allocated)
     updated = dict(path=str(path), layout=dict(args["layout"], manifestSha256=pin))
     reviewed(send, updated, rows)
@@ -122,6 +161,8 @@ def write(send, version, kind, unit, source, root, scratch, sample, allocated):
                  saved=draft["inventory"], hashes=snapshot(xml.parent))
     if fixed:
         saved["twinScale"] = SCALES[unit]
+    if peer_models is not None:
+        check_peer_draft(xml.parent, saved, peer_models)
     if (snapshot(original.parent) != before or snapshot(path.parent) != {**before, path.name: pin}
             or step.read_bytes() != source):
         raise ValueError("STEP or server package changed")
