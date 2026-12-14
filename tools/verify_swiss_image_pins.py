@@ -10,29 +10,9 @@ from verify_layout import compare
 from verify_step_import_mcp import stdio_session
 from verify_swiss_final_load import image_path, snapshot
 from verify_swiss_manual_b_mcp import FIXTURES
-from verify_swiss_osd_assembly import check_axis_comparison, check_kinematic_chains, read_artifact
+from verify_swiss_osd_assembly import (check_axis_comparison, check_comparison, check_handoff,
+                                       check_kinematic_chains, image_schema_paths, read_artifact)
 from verify_swiss_osd_package import call, require
-
-
-def image_schema_paths(chains):
-    paths = {}
-    for chain in chains.values():
-        path = []
-        for node in chain:
-            if node["role"] == "Base":
-                parent = "Schema"
-            elif node["axis"] is not None:
-                parent = "Axis" + node["axis"]
-            else:
-                break
-            path = [*path, parent]
-            compare(paths.setdefault(parent, path), path, f"Consistent prefix for {parent}")
-    return paths
-
-
-def check_comparison(audit, differences, label):
-    compare(dict(matches=not differences, expectedCount=10, matchedCount=10 - len(differences),
-                 differences=differences), audit["imageComparison"], label)
 
 
 def verify(server, receipt):
@@ -76,7 +56,7 @@ def verify(server, receipt):
     with TemporaryDirectory(prefix="swiss-image-pins-") as temp, stdio_session(server, temp, temp, temp) as send:
         positive = call(send, "audit_machine_files", **inputs, expectedImages=expected_images)
         negative = call(send, "audit_machine_files", **inputs, expectedImages=wrong_images)
-        scoped = call(send, "audit_machine_files", **inputs, expectedImages=scoped_images)
+        scoped = check_handoff(send, assembly, legacy=True)
         path_negative = call(send, "audit_machine_files", **inputs, expectedImages=wrong_path_images)
 
     check_comparison(positive, [], "Matching image pins")

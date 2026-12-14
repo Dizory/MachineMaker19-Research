@@ -43,6 +43,54 @@ def check_fields(expected, actual, label):
     compare(expected, {key: actual[key] for key in expected}, label)
 
 
+def image_schema_paths(chains):
+    paths = {}
+    for chain in chains.values():
+        path = []
+        for node in chain:
+            if node["role"] == "Base":
+                parent = "Schema"
+            elif node["axis"] is not None:
+                parent = "Axis" + node["axis"]
+            else:
+                break
+            path = [*path, parent]
+            compare(paths.setdefault(parent, path), path, f"Consistent prefix for {parent}")
+    return paths
+
+
+def check_comparison(audit, differences, label, count=10):
+    compare(dict(matches=not differences, expectedCount=count, matchedCount=count - len(differences),
+                 differences=differences), audit["imageComparison"], label)
+
+
+def check_handoff(send, assembly, *, legacy=False):
+    """Use only the synthetic receipts whose directory, inventory and XML have already been checked."""
+    paths = image_schema_paths(assembly["skeleton"]["kinematicChains"])
+    hashes = {item["path"]: item["sha256"] for item in assembly["inventory"]["files"]}
+    required, images = [], []
+    for row in assembly["images"] + assembly.get("spindleImages", []) + assembly.get("nodeImages", []):
+        parent = row["parentId"]
+        path = paths.get(parent)
+        require(path is not None or parent == "AxisY2", f"No chain for {parent}")
+        images.append(dict(parentId=parent, sha256=hashes[row["model"]], schemaPath=path,
+                           schemaIndex=0 if path else None))
+        if row["status"] == "ok":
+            required.append(parent)
+    expected = dict(path=assembly["xmlPath"], sourceSha256=hashes[assembly["id"] + ".xml"],
+                    requiredBodies=required, expectedImages=images) if required else None
+    arguments = expected if legacy and "auditArguments" not in assembly else assembly["auditArguments"]
+    compare(expected, arguments, "Assembly audit arguments")
+    if arguments is None:
+        return None
+    audit = call(send, "audit_machine_files", **arguments)
+    check_comparison(audit, [], "Assembly image pins", len(images))
+    compare([dict(id=parent, status="ch_required", linkCount=1) for parent in required],
+            audit["requiredBodies"], "Suggested bodies")
+    compare(False, audit["complete"], "OSD-only audit")
+    return audit
+
+
 def artifact_directory(result, scratch):
     directory = Path(result["directory"])
     require(directory != scratch and directory.is_relative_to(scratch) and directory.is_dir()
@@ -212,6 +260,7 @@ def assemble_pair(server, installation, scratch, head_images, setup_value, assem
             require("axisComparison" not in result, "Unexpected comparison without expectedAxes")
 
     reference_dir = artifact_directory(reference, scratch)
+    require("auditArguments" not in reference, "Image-only result unexpectedly offers an XML audit")
     directory = artifact_directory(result, scratch)
     require(not list(scratch.glob("MachineMakerDraft-*")), "Unexpected retained control workspace")
     require(not directory.is_relative_to(reference_dir) and not reference_dir.is_relative_to(directory)
@@ -272,6 +321,7 @@ if __name__ == "__main__":
     parser.add_argument("installation", type=Path, help="Path to the MachineMaker installation")
     parser.add_argument("scratch", type=Path, help="New directory for package, assembly, and receipt")
     parser.add_argument("--empty-x1", action="store_true", help="Keep a metadata-only OSD on AxisX1")
+    parser.add_argument("--audit", action="store_true", help="Pass the returned auditArguments to a fresh MCP session")
     parser.add_argument("--check-axes", action="store_true", help="Compare matching and mismatched axis specifications")
     parser.add_argument("--spindles", action="store_true", help="Verify explicit axis-local images for C1 and C2")
     parser.add_argument("--empty-c2", action="store_true", help="Use spindle images with a metadata-only C2")
@@ -282,6 +332,9 @@ if __name__ == "__main__":
     result = verify(args.server.resolve(strict=True), args.installation.resolve(strict=True), scratch,
                     empty_x1=args.empty_x1, check_axes=args.check_axes, spindles=args.spindles,
                     empty_c2=args.empty_c2, node_images=args.node_images)
+    if args.audit:
+        with stdio_session(args.server.resolve(strict=True), scratch, scratch, scratch) as send:
+            check_handoff(send, result)
     receipt = scratch / "swiss-osd-assembly.json"
     receipt.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(receipt)
