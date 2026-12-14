@@ -6,6 +6,7 @@ import struct
 from tempfile import TemporaryDirectory
 
 from solidcraft_osd import arguments, call, cmd, compare, convert, execute, read, sha, TOOL
+from osd_exchange_fixture import FACES, PLACED, POINTS, fixture, triangles
 
 
 def require(condition, label):
@@ -48,7 +49,18 @@ def verify(bridge, send):
     return placed
 
 
+def check_rotation(bridge, send):
+    source = fixture()
+    require(sha(source) == "17184c06def304ae57bf65e7c88dfc8070157448e8fa8e22a859aa9301df0733", "input pin")
+    require(triangles(source) == [POINTS[i] for face in FACES for i in face], "input vertices")
+    data, report = bridge.exchange(send, source, False)
+    require(triangles(data) == [PLACED[i] for face in FACES for i in face], "output vertices")
+    require(report["comparison"]["snapCountChanged"], "tetrahedron Snap")
+    print("All 12 placed vertices match, exported SHA-256", sha(data))
+
+
 def check(args):
+    execute(args, check_rotation)
     placed = execute(args, verify)
     args.edited_sc = None
     with TemporaryDirectory(prefix="mm-osd-verify-") as tmp:
