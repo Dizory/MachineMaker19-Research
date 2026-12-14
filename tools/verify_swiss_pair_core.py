@@ -47,7 +47,7 @@ def run_core(version, root, *, angle_precision=False, dimension_precision=False,
                    env=env, cwd=root, creationflags=subprocess.CREATE_NO_WINDOW, check=True, timeout=90)
 
 
-def check_schema(path, angle, design, seen, center=CENTER):
+def check_schema(path, angle, design, seen, center=CENTER, *, spindles=False):
     effective, saved_center = fixture_setup(path, angle, design, center)
     machine, = ET.parse(path).findall("./SCType[@Type='SwissLathe2ChannelTemplate']")
     guid = UUID(machine.find("GUID").attrib["DefaultValue"])
@@ -60,13 +60,16 @@ def check_schema(path, angle, design, seen, center=CENTER):
     dimensions = machine.find("MachineDimensions/BAxis")
     if dimensions.find("Enabled").get("DefaultValue") != "True":
         raise ValueError(f"{path}: expected enabled BAxis dimensions")
-    if len(machine.findall(".//ImageFile")) != 2:
-        raise ValueError(f"{path}: expected exactly two direct images")
-    for parent, xpath in PARENTS.items():
+    parents = dict(PARENTS)
+    if spindles:
+        parents.update(AxisC1="Schema/AxisZ1/AxisC1", AxisC2="Schema/AxisX2/AxisZ2/AxisC2")
+    if len(machine.findall(".//ImageFile")) != len(parents):
+        raise ValueError(f"{path}: expected exactly {len(parents)} direct images")
+    for parent, xpath in parents.items():
         link, = machine.findall(f"{xpath}/ImageFile")
         if link.get("DefaultValue") != f"Images\\{parent}.osd":
             raise ValueError(f"{path}: wrong image on {parent}")
-    expected = {path, path.parent / "Images"} | {path.parent / "Images" / f"{p}.osd" for p in PARENTS}
+    expected = {path, path.parent / "Images"} | {path.parent / "Images" / f"{p}.osd" for p in parents}
     if set(path.parent.rglob("*")) != expected:
         raise ValueError(f"{path}: unexpected file set")
     return effective, saved_center

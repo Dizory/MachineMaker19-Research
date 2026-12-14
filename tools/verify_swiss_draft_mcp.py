@@ -110,9 +110,9 @@ def check_rejections(send, root, request, receipt, source_model):
     unchanged(root, before)
 
 
-def check_xml(xml, setup_value, editor_version, guid, seen):
+def check_xml(xml, setup_value, editor_version, guid, seen, *, spindles=False):
     effective, center = check_schema(xml, setup_value["initialDeg"], setup_value["designDeg"],
-                                     seen, setup_value["centerInX1Mm"])
+                                     seen, setup_value["centerInX1Mm"], spindles=spindles)
     machine, = ET.parse(xml).findall("./SCType[@Type='SwissLathe2ChannelTemplate']")
     if UUID(machine.find("GUID").attrib["DefaultValue"]) != UUID(guid):
         raise ValueError(f"{xml}: XML GUID differs from the receipt")
