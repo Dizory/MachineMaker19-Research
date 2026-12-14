@@ -55,18 +55,18 @@ def read_artifact(path):
     return path.read_bytes()
 
 
-def check_axis_comparison(result, matches, label):
+def check_axis_comparison(result, matches, label, count=8):
     check_fields(ASSEMBLY_FLAGS, result, label)
     comparison = result["axisComparison"]
-    compare(dict(matches=matches, actualCount=8, expectedCount=8, missingFromSpec=[], missingFromSkeleton=[]),
+    compare(dict(matches=matches, actualCount=count, expectedCount=count, missingFromSpec=[], missingFromSkeleton=[]),
             {key: value for key, value in comparison.items() if key != "differences"}, label)
     differences = comparison["differences"]
     if matches:
         compare([], differences, label)
         return
 
-    require(isinstance(differences, list) and len(differences) == 2, f"{label}: expected two differences")
-    parent, direction = sorted(differences, key=lambda row: row["role"])
+    parent, direction, y2 = sorted(differences, key=lambda row: row["role"])
+    compare(dict(role="Y2", field="directionInBaseAtHome", expected=[-1, 0, 0], actual=[1, 0, 0]), y2, label)
     compare(dict(role="B", field="parentRole", expected="Y1", actual="X1"), parent, label)
     compare(dict(role="C2", field="directionInBaseAtHome"),
             {key: value for key, value in direction.items() if key not in ("expected", "actual")}, label)
@@ -182,12 +182,19 @@ def verify(server, installation, scratch, empty_x1=False, check_axes=False, spin
                 request["spindleImages"][0]["allowEmptyAxis"] = True
         if check_axes:
             expected_axes = json.loads(AXIS_SPEC.read_text(encoding="utf-8"))[::-1]
+            legacy = call(send, ASSEMBLE, **request, expectedAxes=expected_axes)
+            check_axis_comparison(legacy, True, "four paths")
+            require("y2" not in legacy["skeleton"]["kinematicChains"], "Y2 leaked into legacy paths")
+            expected_axes.append(dict(role="Y2", parentRole="Base", axis="Y2", connection="Linear",
+                                      directionInBaseAtHome=[1, 0, 0], units="mm", min=0, max=1000,
+                                      limitsEnabled=True, control="Continues"))
             result = call(send, ASSEMBLE, **request, expectedAxes=expected_axes)
-            check_axis_comparison(result, True, "matching axes")
-            incorrect_fields = {"B": dict(parentRole="Y1"), "C2": dict(directionInBaseAtHome=[0, 0, 1])}
+            check_axis_comparison(result, True, "matching axes", 9)
+            incorrect_fields = {"B": dict(parentRole="Y1"), "C2": dict(directionInBaseAtHome=[0, 0, 1]),
+                                "Y2": dict(directionInBaseAtHome=[-1, 0, 0])}
             incorrect_axes = [dict(axis, **incorrect_fields.get(axis["role"], {})) for axis in expected_axes]
             mismatch = call(send, ASSEMBLE, **request, expectedAxes=incorrect_axes)
-            check_axis_comparison(mismatch, False, "mismatched axes")
+            check_axis_comparison(mismatch, False, "mismatched axes", 9)
         else:
             result = call(send, ASSEMBLE, **request)
             require("axisComparison" not in result, "Unexpected comparison without expectedAxes")
@@ -213,7 +220,7 @@ def verify(server, installation, scratch, empty_x1=False, check_axes=False, spin
                       xmlSha256=digest(xml_bytes), holderReadback=HOLDER_READBACK), skeleton, "skeleton")
     check_xml(xml, setup_value, version, result["guid"], set(), spindles=spindles,
               node_roles=[path.stem for path in node_sources])
-    check_kinematic_chains(xml_bytes, skeleton["kinematicChains"])
+    check_kinematic_chains(xml_bytes, skeleton["kinematicChains"], include_y2=check_axes)
 
     files = {xml.name: xml_bytes}
     for row, expected, node, source, branch, parent in zip(

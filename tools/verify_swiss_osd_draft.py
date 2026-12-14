@@ -20,7 +20,7 @@ PREVIEW = "preview_swiss_osd_package"
 DRAFT = "create_swiss_osd_draft"
 
 
-def check_kinematic_chains(xml_bytes, chains):
+def check_kinematic_chains(xml_bytes, chains, *, include_y2=False):
     machine, = ET.fromstring(xml_bytes).findall("./SCType[@Type='SwissLathe2ChannelTemplate']")
     turn_base = "Schema/AxisY1/AxisX1"
     turn = f"{turn_base}/ODTools/ODTurnToolsBlock"
@@ -31,10 +31,12 @@ def check_kinematic_chains(xml_bytes, chains):
         "mainSpindle": ("Schema/AxisZ1/AxisC1/MainSpindle", None),
         "subSpindle": ("Schema/AxisX2/AxisZ2/AxisC2/SubSpindle", None),
     }
+    if include_y2:
+        paths["y2"] = ("Schema/AxisY2", None)
     compare(set(paths), set(chains))
     # Static reference for this Type A fixture, in the base frame at home.
     directions = {
-        "Y1": (0, 1, 0), "X1": (1, 0, 0), "B": (1, 0, 0), "X2": (0, 1, 0),
+        "Y1": (0, 1, 0), "X1": (1, 0, 0), "B": (1, 0, 0), "X2": (0, 1, 0), "Y2": (1, 0, 0),
         "Z1": (0, 0, -1), "Z2": (0, 0, -1), "C1": (0, 0, 1), "C2": (0, 0, -1),
     }
     omitted = {"ODTools", "AxialBlock", "AxialBlockNode"}
