@@ -13,7 +13,7 @@ from swiss_pair_images import CASES, prepare
 from verify_base_points import saved_points
 from verify_milling_worker import split_pose
 from verify_swiss_local_reference import fixture_setup
-from verify_swiss_manual_b_mcp import FIXTURES, IDENTITY, check_matrix
+from verify_swiss_manual_b_mcp import CENTER, FIXTURES, IDENTITY, check_matrix
 from verify_swiss_placements_mcp import check_point, transform_point
 
 
@@ -21,7 +21,7 @@ PROBE = Path(__file__).resolve().with_name("Probe-GenericLayouts.ps1")
 PARENTS = {"AxisX1": "Schema/AxisY1/AxisX1", "AxisB": "Schema/AxisY1/AxisX1/AxisB"}
 
 
-def run_core(version, root, *, angle_precision=False):
+def run_core(version, root, *, angle_precision=False, dimension_precision=False):
     install = Path(os.environ["ProgramData"]) / f"Sprut Technology/SprutCAM/Version {version}/MachineMaker"
     # The host provides this path to the template reader, without starting sc.exe.
     cam = Path(os.environ["ProgramFiles"]) / f"Sprut Technology/SprutCAM {version}/Bin64/sc.exe"
@@ -30,12 +30,13 @@ def run_core(version, root, *, angle_precision=False):
     env = dict(os.environ, TEMP=str(scratch), TMP=str(scratch), TMPDIR=str(scratch))
     subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", PROBE,
                     "-MachineMaker", install, "-CamExe", cam, "-SwissPairFolder", root,
-                    *(["-SwissAnglePrecision"] if angle_precision else [])],
+                    *(["-SwissAnglePrecision"] if angle_precision else []),
+                    *(["-SwissDimensionPrecision"] if dimension_precision else [])],
                    env=env, cwd=root, creationflags=subprocess.CREATE_NO_WINDOW, check=True, timeout=90)
 
 
-def check_schema(path, angle, design, seen):
-    fixture_setup(path, angle, design)
+def check_schema(path, angle, design, seen, center=CENTER):
+    effective, saved_center = fixture_setup(path, angle, design, center)
     machine, = ET.parse(path).findall("./SCType[@Type='SwissLathe2ChannelTemplate']")
     guid = UUID(machine.find("GUID").attrib["DefaultValue"])
     if not guid.int or guid in seen or machine.get("ID") != path.stem:
@@ -44,6 +45,9 @@ def check_schema(path, angle, design, seen):
     joint = machine.find("MachineStateParameters/AxisBPos")
     if [float(joint.find(k).attrib["DefaultValue"]) for k in ("Min", "Max")] != [0, 90]:
         raise ValueError(f"{path}: unexpected joint limits")
+    dimensions = machine.find("MachineDimensions/BAxis")
+    if dimensions.find("Enabled").get("DefaultValue") != "True":
+        raise ValueError(f"{path}: expected enabled BAxis dimensions")
     if len(machine.findall(".//ImageFile")) != 2:
         raise ValueError(f"{path}: expected exactly two direct images")
     for parent, xpath in PARENTS.items():
@@ -53,6 +57,7 @@ def check_schema(path, angle, design, seen):
     expected = {path, path.parent / "Images"} | {path.parent / "Images" / f"{p}.osd" for p in PARENTS}
     if set(path.parent.rglob("*")) != expected:
         raise ValueError(f"{path}: unexpected file set")
+    return effective, saved_center
 
 
 def check_reverse(parent, vertices, to_x1, effective):

@@ -2,9 +2,12 @@
 # Invoked by Probe-GenericLayouts.ps1 -SwissRoundTrip after setting up the host.
 param($Machine, [string] $Folder, [string] $Variant, [string] $Triangle, [switch]$RenameB, [string] $Blocks,
       [switch] $HolderPoses, [double] $Initial, [double] $Design, [switch] $SocketPairs, [double] $Thickness = 10,
-      [string] $PairInputs, [switch] $MeasureAngles)
+      [string] $PairInputs, [switch] $MeasureAngles, [double[]] $MeasureCenter)
 $ErrorActionPreference = 'Stop'
 if ($MeasureAngles -and (!$PairInputs -or !$HolderPoses)) { throw 'Expected a Pair angle probe' }
+if ($MeasureCenter -and (!$PairInputs -or !$HolderPoses -or !$SocketPairs -or $MeasureCenter.Length -ne 3)) {
+    throw 'Expected three coordinates for the Pair dimension probe'
+}
 $save = [Assets.Scripts.Model.Assembly.AssemblySerializationSession]::new()
 $load = [Assets.Scripts.Model.Assembly.AssemblyDeserializationSession]::new()
 [MM19LayoutHost]::SaveSession = $save
@@ -41,7 +44,14 @@ $axis = $Machine.GetNodeByNodeType([Assets.Scripts.Model.Mechanisms.SwissTypeMac
 $axis.AxisParameters.Control = 'Manual'
 if ($RenameB) { $axis.AxisParameters.Address = 'B2' }
 $center = [MachineCore.Mathematics.Vector3D]::new(12.5,-25.25,37.75)
+if ($MeasureCenter) {
+    $center = [MachineCore.Mathematics.Vector3D]::new($MeasureCenter[0],$MeasureCenter[1],$MeasureCenter[2])
+}
 $axis.Location.SetPosition([ref]$center)
+if ($MeasureCenter) {
+    $assignedPosition = $axis.Location.Value.Position
+    $assignedDimensions = @($assignedPosition.X,$assignedPosition.Y,$assignedPosition.Z,$Machine.AxialToolsThickness)
+}
 $conn = $axis.GetIncomingMovableConnection()
 $conn.Min = 0
 $conn.Max = 90
@@ -104,7 +114,7 @@ $mechanisms = $swissData::LoadSwissTypeMachineFromXML($load).GetAwaiter().GetRes
 $restored = $mechanisms[0].GetNodeByNodeType([Assets.Scripts.Model.Mechanisms.SwissTypeMachine+STM_NodeType]::B)
 $joint = $restored.GetIncomingMovableConnection()
 $position = $restored.Location.Value.Position
-if ($position.X -ne $center.X -or $position.Y -ne $center.Y -or $position.Z -ne $center.Z) {
+if (!$MeasureCenter -and ($position.X -ne $center.X -or $position.Y -ne $center.Y -or $position.Z -ne $center.Z)) {
     throw "Rotation center mismatch for $Variant"
 }
 if ($mechanisms.Count -ne 1 -or $restored.AxisParameters.Control -ne 'Manual' -or
@@ -236,8 +246,16 @@ if ($Blocks) {
         if ($SocketPairs) {
             if ($doc.SelectSingleNode('/SCCollection/SCType/GUID').DefaultValue -ne $guid) { throw "Missing GUID $id" }
             $stored = $doc.SelectSingleNode('//MachineDimensions/AxialTools/Thickness')
-            if ($params[0].Name -ne 'Tool1' -or !$stored -or [double]$stored.DefaultValue -ne $Thickness -or
-                $machineBack.AxialToolsThickness -ne $Thickness) { throw "Axial block mismatch $id" }
+            if ($MeasureCenter) {
+                $pose.Requested = $MeasureCenter + @($Thickness)
+                $pose.Assigned = $assignedDimensions
+                $pose.DimensionTypes = @($assignedDimensions | ForEach-Object { $_.GetType().FullName })
+                $pose.Loaded = @($position.X,$position.Y,$position.Z,$machineBack.AxialToolsThickness)
+            }
+            if ($params[0].Name -ne 'Tool1' -or !$stored -or (!$MeasureCenter -and
+                ([double]$stored.DefaultValue -ne $Thickness -or $machineBack.AxialToolsThickness -ne $Thickness))) {
+                throw "Axial block mismatch $id"
+            }
             $pose.Thickness = $machineBack.AxialToolsThickness
             $pose.X1TurnNumbers = @($turn[0].N)
             $pose.BTools1Numbers = @($main[0].N)

@@ -1,5 +1,6 @@
 """Verify synthetic Swiss Pair drafts, their persisted geometry and EOF behavior over MCP."""
 import argparse
+import math
 import os
 from pathlib import Path
 from shutil import copytree
@@ -22,7 +23,7 @@ from verify_step_import_mcp import import_step, read_package, stdio_session
 from verify_step_units import SCALES
 from verify_swiss_local_reference import reference
 from verify_swiss_manual_b_mcp import (
-    CENTER, IDENTITY, check_matrix, check_number, multiply, rotate_about_center, setup,
+    CENTER, IDENTITY, check_matrix, multiply, rotate_about_center, setup,
 )
 from verify_swiss_pair_core import check_reverse, check_schema
 from verify_swiss_placements_mcp import check_point, transform_point
@@ -39,6 +40,17 @@ CASES = SAVED_CASES + (
 )
 LOSSY_ANGLES = ((0.1, 0), (0, 0.1), (12.345, 12.345), (30.12345, 0),
                 (0.0009765625, 0), (0, 0.0009765625), (89.9990234375, 0), (12.25, 89.9990234375))
+CUSTOM_SETUPS = (
+    setup(45.25, 12.5, center=[-4.5, 6.25, -8.75], thickness=23.75),
+    setup(45.25, 12.5, center=[0, 0, 0]),
+    setup(30, 0, center=[-0.1, 0.2, 0.3], thickness=0.1),
+)
+LOSSY_DIMENSIONS = (
+    setup(45.25, 12.5, center=[0.0009765625, CENTER[1], CENTER[2]]),
+    setup(45.25, 12.5, thickness=0.0009765625),
+    setup(45.25, 12.5, center=[CENTER[0], CENTER[1], 89.9990234375]),
+    setup(45.25, 12.5, thickness=89.9990234375),
+)
 REFERENCE_EDGE_ANGLES = {0, 45, 90}
 
 
@@ -62,8 +74,6 @@ def check_rejections(send, root, request, receipt, source_model):
         (dict(bindings=[dict(first, nodeId="unrecognized-part"), second]), "POSE_SOURCE"),
         (dict(bindings=[first, dict(second, nodeId=first["nodeId"])]), "POSE_DUPLICATE"),
         (dict(bindings=[second]), "POSE_INCOMPLETE"),
-        (dict(setup=setup(45, 0, thickness=11)), PROFILE),
-        (dict(setup=setup(45, 0, center=[12.5, -25.25, 38.75])), PROFILE),
         (dict(bindings=[first, dict(second, branch=first["branch"])]), PROFILE),
     ):
         call(send, TOOL, dict(request, **changes), error)
@@ -80,8 +90,9 @@ def check_rejections(send, root, request, receipt, source_model):
     unchanged(root, before)
 
 
-def check_xml(xml, angle, design, editor_version, guid, seen):
-    check_schema(xml, angle, design, seen)
+def check_xml(xml, setup_value, editor_version, guid, seen):
+    effective, center = check_schema(xml, setup_value["initialDeg"], setup_value["designDeg"],
+                                     seen, setup_value["centerInX1Mm"])
     machine, = ET.parse(xml).findall("./SCType[@Type='SwissLathe2ChannelTemplate']")
     if UUID(machine.find("GUID").attrib["DefaultValue"]) != UUID(guid):
         raise ValueError(f"{xml}: XML GUID differs from the receipt")
@@ -97,11 +108,13 @@ def check_xml(xml, angle, design, editor_version, guid, seen):
         tool = machine.find(f"MachineDimensions/{group}/Tool1")
         if tool.find("Enabled").get("DefaultValue") != "True" or tool.find("N").get("DefaultValue") != number:
             raise ValueError(f"{xml}: unexpected Tool1 in {group}")
-    thickness = machine.find("MachineDimensions/AxialTools/Thickness")
-    check_number(float(thickness.attrib["DefaultValue"]), 10, f"{xml} axial thickness")
+    thickness = float(machine.find("MachineDimensions/AxialTools/Thickness").attrib["DefaultValue"])
+    if thickness != setup_value["thicknessMm"]:
+        raise ValueError(f"{xml}: unexpected axial thickness {thickness}")
+    return effective, center
 
 
-def check_image(row, path, branch, occurrence, source, expected_pose, to_x1, effective, reverse):
+def check_image(row, path, branch, occurrence, source, expected_pose, to_x1, setup_value, reverse):
     saved = path.read_bytes()
     metadata = dict(row)
     check_matrix(metadata.pop("localMatrixRowMajor"), expected_pose, f"{path} reported matrix")
@@ -122,14 +135,27 @@ def check_image(row, path, branch, occurrence, source, expected_pose, to_x1, eff
     if by_vertex.keys() != expected_points:
         raise ValueError(f"{path}: saved point set does not match the STEP occurrence")
     rotating = branch == "rotating"
-    expected_x1 = (multiply(rotate_about_center(effective, CENTER), ASSEMBLY_TO_X1)
-                   if rotating else ASSEMBLY_TO_X1)
+    effective = setup_value["initialDeg"] - setup_value["designDeg"]
+    cx, cy, cz = setup_value["centerInX1Mm"]
+    theta = math.radians(effective)
+    cosine, sine = math.cos(theta), math.sin(theta)
     for point, local in zip(source_points, output_points, strict=True):
-        check_point(local, transform_point(expected_pose, point), f"{path} local point")
-        check_point(transform_point(to_x1, local), transform_point(expected_x1, point), f"{path} point in X1")
-    if reverse and (not rotating or effective in REFERENCE_EDGE_ANGLES):
+        x, y, z = transform_point(ASSEMBLY_TO_X1, point)
+        wanted_local = (cz - z, y - cy, x - cx) if rotating else (x, y, z)
+        check_point(local, wanted_local, f"{path} local point")
+        if rotating:
+            dy, dz = y - cy, z - cz
+            y, z = cy + cosine * dy - sine * dz, cz + sine * dy + cosine * dz
+        check_point(transform_point(to_x1, local), (x, y, z), f"{path} point in X1")
+    reference_edge = setup_value["centerInX1Mm"] == CENTER and effective in REFERENCE_EDGE_ANGLES
+    if not reverse and setup_value == setup(45.25, 12.5):
+        # Independent check by @anzory in Research PR 1, issuecomment-7705088084.
+        vertex = (-14, 9, 44) if rotating else (11, 22, 33)
+        expected = (-0.5, -51.3942384611, 67.3046746774) if rotating else (-13.5, -6.25, 65.75)
+        check_point(transform_point(to_x1, by_vertex[vertex]), expected, f"{path} at +32.75 degrees")
+    if reverse and (not rotating or reference_edge):
         check_reverse(parent, by_vertex, to_x1, effective)
-    elif not reverse and rotating and effective in REFERENCE_EDGE_ANGLES:
+    elif not reverse and rotating and reference_edge:
         check_pair_edge(source, saved, to_x1, effective)
     return saved
 
@@ -158,12 +184,24 @@ def check_draft(send, root, scratch, request, geometry, models, parents, rotatin
                  restoredBlockEnabled=dict(x1Turn=False, bTools1=False),
                  editorVerified=False, camVerified=False, motionChecked=False, chChecked=False), result)
     value = request["setup"]
-    angle, design = value["initialDeg"], value["designDeg"]
-    effective = angle - design
-    check_xml(xml, angle, design, editor_version, guid, seen)
-    rotating_parent = parents.get((angle, design))
-    if rotating_parent is None:
-        rotating_parent = multiply(rotate_about_center(effective, CENTER), parents[0, 0])
+    effective, center = check_xml(xml, value, editor_version, guid, seen)
+    neutral_parent = list(parents[0, 0])
+    neutral_parent[3:12:4] = center
+    rotating_parent = multiply(rotate_about_center(effective, center), neutral_parent)
+    angles = value["initialDeg"], value["designDeg"]
+    if center == CENTER and angles in parents:
+        check_matrix(rotating_parent, parents[angles], f"{xml} AxisB in X1")
+
+    # At zero effective B, the saved Type A frame maps X1 offsets to (-Z, Y, X).
+    cx, cy, cz = value["centerInX1Mm"]
+    rotating_local = [
+        0, 0, -1, cz - 32.75,
+        1, 0, 0, -17.25 - cy,
+        0, -1, 0, 8.5 - cx,
+        0, 0, 0, 1,
+    ]
+    if value["centerInX1Mm"] == CENTER:
+        check_matrix(rotating_local, rotating, f"{xml} reference AxisB-local matrix")
 
     branches = {binding["nodeId"]: binding["branch"] for binding in request["bindings"]}
     if not isinstance(rows, list) or len(rows) != len(branches):
@@ -181,8 +219,8 @@ def check_draft(send, root, scratch, request, geometry, models, parents, rotatin
         if path.resolve(strict=True) != path or not path.is_file():
             raise ValueError(f"Expected a regular OSD: {path}")
         files[model] = check_image(by_id[node_id], path, branch, occurrence, models[occurrence["model"]],
-                                   ASSEMBLY_TO_X1 if fixed else rotating,
-                                   IDENTITY if fixed else rotating_parent, effective, reverse)
+                                   ASSEMBLY_TO_X1 if fixed else rotating_local,
+                                   IDENTITY if fixed else rotating_parent, value, reverse)
 
     compare(dict(schema="mm.swiss-files/1", files=[
         dict(path=name, size=len(files[name]), sha256=digest(files[name])) for name in sorted(files)
@@ -256,12 +294,19 @@ def verify(server, version, root, reverse):
             verify_preview(send, args, geometry, f"preview only {angle}/{design}")
             call(send, TOOL, args, "SWISS_ANGLE_PRECISION")
             unchanged(root, before)
+        for value in LOSSY_DIMENSIONS:
+            args = dict(request, setup=value)
+            verify_preview(send, args, geometry, f"preview only dimensions {value}")
+            unchanged(root, before)
+            call(send, TOOL, args, "SWISS_DIMENSION_PRECISION")
+            unchanged(root, before)
         if not reverse:
             check_other_packages(send, root, work, scratch, request, allocated, version)
 
-        for angle, design in CASES:
-            args = dict(request, setup=setup(angle, design))
-            verify_preview(send, args, geometry, f"{angle}/{design}")
+        standard_setups = tuple(setup(angle, design) for angle, design in CASES)
+        for value in standard_setups + CUSTOM_SETUPS:
+            args = dict(request, setup=value)
+            verify_preview(send, args, geometry, str(value))
             files, paths = check_draft(send, root, scratch, args, geometry, models, parents, rotating, seen, reverse, version)
             expected_files.update(files)
             expected_paths.update(paths)

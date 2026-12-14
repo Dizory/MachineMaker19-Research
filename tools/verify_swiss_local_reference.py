@@ -13,7 +13,7 @@ SAVED_ANGLES = {(0, 0), (45, 0), (90, 0), (45, 45), (90, 90)}
 SAMPLE_POINTS = ((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1))
 
 
-def fixture_setup(path, initial, design):
+def fixture_setup(path, initial, design, expected_center=CENTER):
     machine = ET.parse(path).find("./SCType[@Type='SwissLathe2ChannelTemplate']")
     if machine is None or machine.find("Schema/AxisY1/AxisX1/AxisB") is None:
         raise ValueError(f"{path}: expected AxisY1/AxisX1/AxisB in the Swiss template")
@@ -29,8 +29,9 @@ def fixture_setup(path, initial, design):
     check_number(xml_design, design, f"{path} DesignTimeValue")
     dimensions = machine.find("MachineDimensions/BAxis")
     center = [float(dimensions.find(f"Center{axis}").attrib["DefaultValue"]) for axis in "XYZ"]
-    for axis_name, actual, expected in zip("XYZ", center, CENTER, strict=True):
-        check_number(actual, expected, f"{path} Center{axis_name}")
+    for axis_name, actual, expected in zip("XYZ", center, expected_center, strict=True):
+        if actual != expected:
+            raise ValueError(f"{path}: Center{axis_name} expected {expected}, received {actual}")
     return xml_initial - xml_design, center
 
 
