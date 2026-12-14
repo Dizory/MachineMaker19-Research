@@ -179,6 +179,8 @@
 
 ## MM-08 · Ручная B в Swiss Type A (X2 - Y)
 
+В [MachineMakerMcp 30fae60](https://github.com/Dizory/MachineMakerMcp/commit/30fae60bc5d71b83ea56b67bff19174b85e5b38d) после предпросмотра можно [сохранить локальные OSD](contracts/swiss/MM-08.md#по-одному-osd-на-ветвь-из-треугольной-сборки) обеих половин через `create_swiss_facet_images`. На каждой версии проверены 64 комплекта, включая 256 вхождений на одной ветви. Для трёх вхождений pair-distinct два файла сохранили все 12 треугольников. Дополнительные точки Дота совпали. XML и проверка в CAM в этот вызов не входят.
+
 В [MachineMakerMcp 58b08d4](https://github.com/Dizory/MachineMakerMcp/commit/58b08d4703b8441691e12876acc1705f6af541cc) добавлен [предпросмотр двух половин из треугольной сборки](contracts/swiss/MM-08.md#ручная-b-из-треугольной-сборки). Проверены 13 синтетических входов и семь сочетаний углов и центров. Входом служат исходный STEP, оба хеша из MM-09 и явные привязки деталей. Можно сравнивать точки в X1 и матрицы относительно AxisX1 и AxisB без установки MachineMaker. Схема станка не записывается.
 
 В [MachineMakerMcp 7ccbd18](https://github.com/Dizory/MachineMakerMcp/commit/7ccbd18008640c17874819577447712eabd2868c) появился `create_swiss_grouped_draft` для Twin CD/DC мм. У штатного Swiss Type A при сохранении исчезли все четыре добавленных Fixed. [Проверены две группы по две детали](contracts/swiss/MM-08.md#четыре-детали-на-двух-половинах-swiss). Сервер сохраняет два OSD и возвращает соответствие четырёх вхождений двум файлам. Отдельных дочерних узлов в этом варианте нет. Прежний `create_swiss_step_draft` остался для Pair.
