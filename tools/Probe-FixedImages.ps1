@@ -79,13 +79,43 @@ $conv=[Assets.Scripts.Serialization.MachineScheme.MachineSchemeDataConverter]
 $data=[Assets.Scripts.Serialization.MachineScheme.MachineSchemeData.MillingMachineData]
 $ext=[Assets.Scripts.Model.MachineScheme.SCTypeExtensions]
 
+function Get-ReferenceFrame($mechanism) {
+    $frames=[ordered]@{}
+    foreach ($key in 'Tool','Workpiece') {
+        $connectors=@($mechanism."${key}Connectors")
+        if ($connectors.Count -ne 1) {throw 'unexpected holder count'}
+        $place=$connectors[0]
+        $frames[$key]=$mechanism.GetConnectionPlaceLocationFromBaseD($place)
+        $frames[$key+'Local']=$place.Location.MatrixD
+    }
+    foreach ($node in $mechanism.Nodes) {
+        $address=$node.AxisParameters.Address
+        if ($address) { $frames[$address]=$node.Location.MatrixD }
+    }
+    $result=[ordered]@{}
+    foreach ($key in $frames.Keys) {
+        $result[$key]=@(foreach ($r in 0..3) {foreach ($c in 0..3) { $frames[$key][$r,$c] }})
+    }
+    return $result
+}
+
+$referenceCopy=$false
+if ($ReadTransferred) {
+    $job=Get-Content -LiteralPath "$CaseRoot/transfer.json" -Raw | ConvertFrom-Json -AsHashtable
+    $referenceCopy=$job.ContainsKey('axisY')
+}
 $plan=Get-Content -LiteralPath "$CaseRoot/cases.json" -Raw | ConvertFrom-Json -AsHashtable
 $nodes=@{}
 if ($OccurrencePlan) {
     if ($SiblingOrder -or $WithoutX) {throw 'conflicting case options'}
     foreach ($key in $plan.Keys) {
+        if ($referenceCopy -and $key -ceq 'Base') {
+            $nodes[$key]=$machine.BaseNode
+            continue
+        }
+        $emptyX=$referenceCopy -and $key -ceq 'X' -and $plan[$key].source -ceq 'Empty'
         if ($key -cnotmatch '^[XYZ](Part[A-F0-9]{16})?\z' -or
-            $plan[$key].source -cnotin 'Slide','Head') {throw 'unexpected fixture key'}
+            (!$emptyX -and $plan[$key].source -cnotin 'Slide','Head')) {throw 'unexpected fixture key'}
         $axis=$key.Substring(0,1)
         $parent=$machine.Nodes | Where-Object { $_.AxisParameters.Address -eq $axis }
         if ($key.Length -eq 1) {
@@ -112,10 +142,13 @@ if ($OccurrencePlan) {
 }
 
 if ($ReadTransferred) {
-    if (!$OccurrencePlan -or $nodes.Count -ne 3) {throw 'expected the fixed X sample'}
-    $job=Get-Content -LiteralPath "$CaseRoot/transfer.json" -Raw | ConvertFrom-Json -AsHashtable
+    $imageCount=if ($referenceCopy) {8} else {3}
+    if (!$OccurrencePlan -or $nodes.Count -ne $imageCount) {throw 'unexpected transferred image count'}
     $hasCard=$job.ContainsKey('bitmapPresent')
-    if ($hasCard) {
+    if ($referenceCopy) {
+        if ($job.id -cnotmatch '^MM_[a-f0-9]{32}\z' -or $job.bitmapPresent -isnot [bool] -or
+            !$job.bitmapPresent -or $job.axisY.Count -ne 3) {throw 'reference identity'}
+    } elseif ($hasCard) {
         if ($job.id -cnotmatch '^MM09_[a-f0-9]{32}\z' -or $job.bitmapPresent -isnot [bool]) {
             throw 'card identity'
         }
@@ -150,14 +183,22 @@ if ($ReadTransferred) {
         $load.Start()
         $load.SetSCCollectionItems($loader::LoadSCCollectionItemsFromPath($path),$path)
         $back=$conv::LoadMechanismFromXML($load.Schema,$folder,$true).GetAwaiter().GetResult()
-        if ($back.Count -ne 1 -or $back[0].Nodes.Count -ne 7 -or $back[0].AxesCount -ne 6) {throw 'count'}
+        $count=if ($referenceCopy) {10} else {7}
+        if ($back.Count -ne 1 -or $back[0].Nodes.Count -ne $count -or $back[0].AxesCount -ne ($count-1)) {throw 'count'}
         if ($hasCard) {
             $item=$load.MachineCollectionItem
-            if ($item.Caption -cne 'MM09 card test' -or
+            $caption=if ($referenceCopy) {$job.id} else {'MM09 card test'}
+            if ($item.Caption -cne $caption -or
                 $ext::GetChildByType($item,'GUID').DefaultValue -cne $job.guid -or
                 $ext::GetChildByType($item,'Name').DefaultValue -cne $job.id -or
                 $ext::GetChildByType($item,'Group').DefaultValue -cne 'Milling' -or
                 $ext::GetChildByType($item,'Image').DefaultValue -cne 'Preview.bmp') {throw 'card metadata'}
+            if ($referenceCopy) {
+                $version=$ext::GetChildById($item,'MachineMakerVersion')
+                $flag=[Assets.Scripts.Model.MachineScheme.SCTypeAttribute]::IsNightBuildVersion
+                if ($version.DefaultValue -cne '20.0.1.7' -or !$ext::HasAttribute($version,$flag) -or
+                    $ext::GetAttributeValue($version,$flag) -cne 'False') {throw 'reference editor metadata'}
+            }
         }
         $seen=@{}
         $matrices=@{}
@@ -170,16 +211,21 @@ if ($ReadTransferred) {
             if ($parent.Name -cne $ref.GetIncomingConnectionPlace($true).Connection.Parent.Owner.Name -or
                 $node.GetIncomingConnectionType() -ne $ref.GetIncomingConnectionType() -or
                 $node.AxisParameters.Address -cne $ref.AxisParameters.Address) {throw 'joint'}
-            foreach ($r in 0..3) {foreach ($c in 0..3) {
-                if ($node.Location.MatrixD[$r,$c] -ne $ref.Location.MatrixD[$r,$c]) {throw 'joint pose'}
-            }}
-            $key=if ($nodes.ContainsKey($node.Name)) {$node.Name} else {$node.AxisParameters.Address}
+            # The aligned axes are checked separately via Get-ReferenceFrame below.
+            if (!$referenceCopy -or !$node.AxisParameters.Address) {
+                foreach ($r in 0..3) {foreach ($c in 0..3) {
+                    if ($node.Location.MatrixD[$r,$c] -ne $ref.Location.MatrixD[$r,$c]) {throw 'joint pose'}
+                }}
+            }
+            $key=if ($referenceCopy -and $node -eq $back[0].BaseNode) {'Base'}
+                 elseif ($nodes.ContainsKey($node.Name)) {$node.Name} else {$node.AxisParameters.Address}
             if (!$key -or !$nodes.ContainsKey($key)) {
                 if ($node.VisualModel.FileName) {throw 'extra image'}
                 continue
             }
-            if ($key -ne 'X' -and ($node.AxisParameters.Address -or
-                $node.GetIncomingConnectionType() -ne 'Fixed' -or $parent.AxisParameters.Address -cne 'X')) {
+            if (!$referenceCopy -and $key -cne 'X' -and $key -cnotmatch '^XPart') {throw 'unexpected sample'}
+            if ($key -cmatch '^[XYZ]Part' -and ($node.AxisParameters.Address -or
+                $node.GetIncomingConnectionType() -ne 'Fixed' -or $parent.AxisParameters.Address -cne $key.Substring(0,1))) {
                 throw 'unexpected fixed node'
             }
             $target=Join-Path $folder "Images/$key.osd"
@@ -188,7 +234,51 @@ if ($ReadTransferred) {
             $values=foreach ($r in 0..3) {foreach ($c in 0..3) {$pose[$r,$c]}}
             $matrices.Add($key,$values)
         }
-        if ($matrices.Count -ne 3 -or $locks.Count -ne $files.Count) {throw 'missing file'}
+        if ($matrices.Count -ne $imageCount -or $locks.Count -ne $files.Count) {throw 'missing file'}
+        if ($referenceCopy) {
+            $frames=Get-ReferenceFrame $back[0]
+            $matrixData=[Assets.Scripts.Serialization.MachineScheme.MachineSchemeData.MatrixData]
+            $axisNode=$ext::GetChildById($load.Schema,'AxisY')
+            $exact=$matrixData::GetMatrix_Pos_FromAxisNodeD($axisNode,$null,$false,$false)
+            $axis=@($back[0].Nodes | Where-Object { $_.AxisParameters.Address -ceq 'Y' })
+            if ($axis.Count -ne 1) {throw 'expected AxisY'}
+            $joint=$axis[0].Location.MatrixD
+            $image=[MachineCore.Mathematics.Matrix4x4D]::Identity
+            $numeric=[Assets.Scripts.Model.MachineScheme.SCType]::new()
+            $matrixData::SetMatrixDataD($numeric,[ref]$joint,[ref]$image,'',$true,$false)
+            $rounded=$matrixData::GetMatrix_Pos_FromAxisNodeD($numeric,$null,$false,$false)
+            $expectedRounded=@(-160.12,125.13,-449.11)
+            foreach ($i in 0..2) {
+                $component='XYZ'[$i].ToString()
+                if ($exact.$component -ne [double]$job.axisY[$i] -or
+                    $rounded.$component -ne $expectedRounded[$i]) {throw "AxisY precision $component"}
+            }
+            $resaved=Join-Path $CaseRoot 'collection-only.xml'
+            if ((Test-Path -LiteralPath $resaved) -or
+                !$writer::SaveToPath($loader::LoadSCCollectionItemsFromPath($path),$resaved)) {throw 'collection save'}
+            # Compare the machine contents separately from collection-level metadata.
+            $roundtrip=[xml][IO.File]::ReadAllText($resaved)
+            $other=$roundtrip.SelectSingleNode("/SCCollection/SCType[@Type='AbstractMachine' and @ID='$($job.id)']")
+            if ($other.InnerXml -cne $entry.InnerXml -or $other.Caption -cne $entry.Caption) {
+                throw 'machine contents changed during collection save'
+            }
+            if ((Get-FileHash -LiteralPath $resaved).Hash -eq $job.hashes[$job.id+'.xml'] -or
+                $other.HasAttribute('Enabled') -or
+                $roundtrip.SelectNodes("/SCCollection/SCType[@ID='SchemeContentHash']").Count -ne 2) {
+                throw 'unexpected collection metadata'
+            }
+            if ($frames.Count -ne 7) {throw 'unexpected frames'}
+            foreach ($key in 'X','Y','Z','Tool','ToolLocal','Workpiece','WorkpieceLocal') {
+                $values=$frames[$key]
+                if ($values.Count -ne 16) {throw 'missing frame'}
+                foreach ($i in 0..15) {
+                    $expected=if ($i % 5 -eq 0) {1.0}
+                              elseif ($key -in 'Y','Workpiece' -and $i -in 3,7,11) {$job.axisY[($i-3)/4]}
+                              else {0.0}
+                    if ($values[$i] -ne [double]$expected) {throw "unexpected frame $key at $i"}
+                }
+            }
+        }
         $matrices | ConvertTo-Json -Compress
     } finally {
         foreach ($handle in $locks) {$handle.Dispose()}
@@ -215,26 +305,6 @@ function Set-ReferenceTranslation($location, $xyz) {
         $pose."m${r}3"=[double]$xyz[$r]
     }
     $location.SetMatrixD([ref]$pose)
-}
-
-function Get-ReferenceFrame($mechanism) {
-    $frames=[ordered]@{}
-    foreach ($key in 'Tool','Workpiece') {
-        $connectors=@($mechanism."${key}Connectors")
-        if ($connectors.Count -ne 1) {throw 'unexpected holder count'}
-        $place=$connectors[0]
-        $frames[$key]=$mechanism.GetConnectionPlaceLocationFromBaseD($place)
-        $frames[$key+'Local']=$place.Location.MatrixD
-    }
-    foreach ($node in $mechanism.Nodes) {
-        $address=$node.AxisParameters.Address
-        if ($address) { $frames[$address]=$node.Location.MatrixD }
-    }
-    $result=[ordered]@{}
-    foreach ($key in $frames.Keys) {
-        $result[$key]=@(foreach ($r in 0..3) {foreach ($c in 0..3) { $frames[$key][$r,$c] }})
-    }
-    return $result
 }
 
 if ($ReferencePlan) {

@@ -25,8 +25,12 @@ def verify_output(root, draft, sample, rows, raw, assembly, bmp):
             or not draft["readBack"] or not draft["temporary"]
             or any(draft[k] for k in ("camVerified", "motionChecked", "chChecked"))):
         raise ValueError("Draft metadata")
+    return verify_geometry(xml, draft["guid"], sample, rows, raw, assembly, bmp)
+
+
+def verify_geometry(xml, guid, sample, rows, raw, assembly, bmp):
     m, = ET.parse(xml).getroot().findall("SCType[@Type='AbstractMachine']")
-    if (m.attrib["ID"] != xml.stem or m.find("GUID").attrib["DefaultValue"] != draft["guid"]
+    if (m.attrib["ID"] != xml.stem or m.find("GUID").attrib["DefaultValue"] != guid
             or m.find("Image").attrib["DefaultValue"] != "Preview.bmp"
             or m.find("Group").attrib["DefaultValue"] != "Milling"
             or (xml.parent / "Preview.bmp").read_bytes() != bmp):
@@ -83,6 +87,7 @@ def verify_output(root, draft, sample, rows, raw, assembly, bmp):
     if len(errors) != 252 or not all(error <= TOLERANCE for error in errors):
         raise ValueError("OSD vertices differ in Base")
     print(sample["comment"], "8 images, empty X, 5 Fixed, BMP, 252 coordinates, max error", max(errors))
+    return max(errors)
 
 
 def verify(server, installation, cam):

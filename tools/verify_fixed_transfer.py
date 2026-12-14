@@ -89,7 +89,8 @@ def read_copy(server, source, job, plan, error, version, reader, installation, c
                 raise ValueError("Reader returned a different pose")
         if snapshot(source) != job["hashes"] or snapshot(copy) != expected:
             raise ValueError("Source or transferred files changed")
-        print(f"{version} -> {reader}: 7 nodes, 3 poses, {len(job['hashes'])} source locks, max point error {error:.3g}")
+        nodes = 10 if "axisY" in job else 7
+        print(f"{version} -> {reader}: {nodes} nodes, {len(plan)} poses, {len(job['hashes'])} source locks, max point error {error:.3g}")
 
 
 def verify(server, sources, readers):
