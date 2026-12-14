@@ -11,7 +11,7 @@ from verify_layout import compare
 from verify_milling_worker import split_pose
 from verify_step_import_mcp import stdio_session
 from verify_swiss_draft_mcp import HOLDER_READBACK, check_xml
-from verify_swiss_manual_b_mcp import check_matrix
+from verify_swiss_manual_b_mcp import check_matrix, check_number
 from verify_swiss_osd_draft import check_kinematic_chains
 from verify_swiss_osd_images import TOOL as IMAGES
 from verify_swiss_osd_package import ASSEMBLY_TO_X1, BRANCHES, PARENTS, call, fixture, require, setup
@@ -20,6 +20,9 @@ from verify_swiss_osd_package import ASSEMBLY_TO_X1, BRANCHES, PARENTS, call, fi
 ASSEMBLE = "assemble_swiss_osd_package"
 CONTROL_MANIFEST = "2307f7ff420a7622164a48dac3d5c30d8f9ff786e06e589b083f01e374c27932"
 TEMPLATE = "Type A (X2 - Y)"
+AXIS_SPEC = Path(__file__).resolve().parents[1] / "contracts" / "swiss" / "type-a-expected-axes.json"
+ASSEMBLY_FLAGS = dict(temporary=True, machineCoreVerified=False, camVerified=False,
+                      motionChecked=False, chChecked=False, editorVerified=False)
 
 
 def digest(content):
@@ -42,7 +45,29 @@ def read_artifact(path):
     return path.read_bytes()
 
 
-def verify(server, installation, scratch, empty_x1=False):
+def check_axis_comparison(result, matches, label):
+    check_fields(ASSEMBLY_FLAGS, result, label)
+    comparison = result["axisComparison"]
+    compare(dict(matches=matches, actualCount=8, expectedCount=8, missingFromSpec=[], missingFromSkeleton=[]),
+            {key: value for key, value in comparison.items() if key != "differences"}, label)
+    differences = comparison["differences"]
+    if matches:
+        compare([], differences, label)
+        return
+
+    require(isinstance(differences, list) and len(differences) == 2, f"{label}: expected two differences")
+    parent, direction = sorted(differences, key=lambda row: row["role"])
+    compare(dict(role="B", field="parentRole", expected="Y1", actual="X1"), parent, label)
+    compare(dict(role="C2", field="directionInBaseAtHome"),
+            {key: value for key, value in direction.items() if key not in ("expected", "actual")}, label)
+    for key, wanted in (("expected", [0, 0, 1]), ("actual", [0, 0, -1])):
+        vector = direction[key]
+        require(isinstance(vector, list) and len(vector) == 3, f"{label}: invalid {key} direction")
+        for index, (value, component) in enumerate(zip(vector, wanted, strict=True)):
+            check_number(value, component, f"{label}.{key}[{index}]")
+
+
+def verify(server, installation, scratch, empty_x1=False, check_axes=False):
     scratch.mkdir()
     rotating = bytearray(exchange_fixture())
     _, _, offset = split_pose(rotating)
@@ -86,7 +111,17 @@ def verify(server, installation, scratch, empty_x1=False):
         refused = send("tools/call", dict(name="create_swiss_osd_draft", arguments=request))
         require(refused.get("isError") and "SWISS_DRAFT_PROFILE" in refused["content"][0]["text"],
                 "The direct native tool accepted an unpinned package")
-        result = call(send, ASSEMBLE, **request)
+        if check_axes:
+            expected_axes = json.loads(AXIS_SPEC.read_text(encoding="utf-8"))[::-1]
+            result = call(send, ASSEMBLE, **request, expectedAxes=expected_axes)
+            check_axis_comparison(result, True, "matching axes")
+            incorrect_fields = {"B": dict(parentRole="Y1"), "C2": dict(directionInBaseAtHome=[0, 0, 1])}
+            incorrect_axes = [dict(axis, **incorrect_fields.get(axis["role"], {})) for axis in expected_axes]
+            mismatch = call(send, ASSEMBLE, **request, expectedAxes=incorrect_axes)
+            check_axis_comparison(mismatch, False, "mismatched axes")
+        else:
+            result = call(send, ASSEMBLE, **request)
+            require("axisComparison" not in result, "Unexpected comparison without expectedAxes")
 
     reference_dir = artifact_directory(reference, scratch)
     directory = artifact_directory(result, scratch)
@@ -96,8 +131,7 @@ def verify(server, installation, scratch, empty_x1=False):
     check_fields(dict(schema="mm.swiss-osd-images/1", template=TEMPLATE, manifestSha256=pin),
                  reference, "reference")
     check_fields(dict(schema="mm.swiss-osd-assembly/1", template=TEMPLATE, manifestSha256=pin,
-                      temporary=True, machineCoreVerified=False, camVerified=False,
-                      motionChecked=False, chChecked=False, editorVerified=False), result, "assembly")
+                      **ASSEMBLY_FLAGS), result, "assembly")
 
     xml = Path(result["xmlPath"])
     require(xml.parent == directory and xml.suffix == ".xml" and xml.stem == result["id"],
@@ -145,9 +179,11 @@ if __name__ == "__main__":
     parser.add_argument("installation", type=Path, help="Path to the MachineMaker installation")
     parser.add_argument("scratch", type=Path, help="New directory for package, assembly, and receipt")
     parser.add_argument("--empty-x1", action="store_true", help="Keep a metadata-only OSD on AxisX1")
+    parser.add_argument("--check-axes", action="store_true", help="Compare matching and mismatched axis specifications")
     args = parser.parse_args()
     scratch = args.scratch.resolve()
-    result = verify(args.server.resolve(strict=True), args.installation.resolve(strict=True), scratch, args.empty_x1)
+    result = verify(args.server.resolve(strict=True), args.installation.resolve(strict=True), scratch,
+                    empty_x1=args.empty_x1, check_axes=args.check_axes)
     receipt = scratch / "swiss-osd-assembly.json"
     receipt.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(receipt)
