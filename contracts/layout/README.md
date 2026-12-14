@@ -985,6 +985,29 @@ python -B -m unittest discover -s tools -p "test_card_input.py" -v
 
 [Отдельные тесты](../../tools/test_card_input.py) охватывают в том числе кириллицу, все четыре варианта выравнивания строк, граничные размеры, повтор ключа и жёсткую ссылку. Для символической ссылки и точки повторной обработки Windows подставлены признаки файловой системы. Смена файла между проверкой и открытием смоделирована вторым дескриптором. Временный родительский каталог контролируется тестом.
 
+### Версия редактора в новом черновике
+
+[Андрей (anzory) сообщил](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7696546582), что MachineMaker 20.0.1.7 не открыл его учебную схему без MachineMakerVersion при корректной сумме и открыл копию с меткой версии. У [fixed-x-mcp20](fixed-x-mcp20) и [card-selective20](card-selective20) этой метки нет. В [worker 766ac2d](https://github.com/Dizory/MachineMakerMcp/blob/766ac2d1022a206a64085dc4e43c6ced023bbdf5/src/MachineMakerMcp/MillingWorker.cs#L177) вызовы SaveMillingMachine и SaveToPath сами по себе её не создают.
+
+В обеих локальных сборках MainSceneController при сохранении вызывает MachineMakerData.SetMachineMakerData с параметрами PublicConstants.MachineMakerVersion и PublicConstants.IsNightBuildVersion. В проверенных Assembly-CSharp.dll первое значение берётся из Application.version, второе равно false. При открытии редактор ищет прямой дочерний узел MachineMakerVersion по ID. Ветка отсутствующего узла использует сообщение MBUnsupportedRobotScheme. Успешная загрузка через MachineCore не проверяет этот путь редактора.
+
+| SprutCAM по product.json | MachineMaker по PlayerSettings.bundleVersion | Unity | IsNightBuildVersion |
+|---|---|---|---|
+| 19.11.0 | 19.0.0.5 | 2022.3.62f3 | False |
+| 20.4.1 | 20.0.1.7 | 2022.3.62f3 | False |
+
+[Проба](../../tools/verify_editor_version.py) читает объект PlayerSettings в MachineMaker_Data/globalgamemanagers через UnityPy 1.25.2. В обоих случаях найден один объект с path ID 1, размером 796 байт и productName MachineMaker. [Проверенные сборки](editor-builds.json) определяются по полным SHA-256 globalgamemanagers, Assembly-CSharp.dll и MachineCore.dll. Машинное ядро совпало побайтно, файлы настроек и сборки редактора различаются. Неизвестный набор из трёх синтетических файлов отклонён до чтения Unity. Проба не принимает номер версии от вызывающей стороны.
+
+```powershell
+python -B tools/verify_editor_version.py $server $installation $camExe
+```
+
+Для каждой установки создали по две новые синтетические схемы с карточкой. В Selective оставили прежнюю запись. В SelectiveEditor на каждой новой коллекции вызвали SetMachineMakerData перед SaveToPath с данными этой же установки. Оба варианта повторно сохранили в новом каталоге с восстановлением поз из OSD. Исходные XML не правились.
+
+Во всех восьми записях прошли CheckSchemeContentHash и чтение MachineCore. В четырёх контрольных XML метки нет. В остальных четырёх появился ровно один прямой SCType под AbstractMachine с ID MachineMakerVersion, Type String, DefaultValue из строки соответствующей установки, Enabled=False и IsNightBuildVersion=False. Номер и признак ночной сборки совпали после чтения MachineCollectionItem. Сохранились имя, подпись, GUID, семь узлов, держатели Tool и Workpiece, карточка и BMP. Все 24 OSD совпали с образцом по SHA-256. После учёта случайных идентификаторов и отдельно проверенных полей остальное поддерево станка совпало с контролем.
+
+Окно редактора не запускали. Для этих новых файлов совместимость с интерфейсом обеих версий ещё требует независимой проверки.
+
 ## Копии для независимой проверки в CAM
 
 Чтобы оставить два проверенных выхода `create_milling_draft`, укажите новый локальный каталог. Скрипт сам выбирает stdio. Существующий каталог не перезаписывается.

@@ -26,7 +26,7 @@ def bitmap():
     return header + info + pixels
 
 
-def check_output(folder, report, hashes, children, mode, restored):
+def check_output(folder, report, hashes, children, mode, restored, editor=None):
     fields = mode != "Control" and not (restored and mode == "Fresh")
     has_bitmap = fields and mode != "Fields" and not (restored and mode == "Reference")
     xml, = folder.glob("*.xml")
@@ -60,8 +60,18 @@ def check_output(folder, report, hashes, children, mode, restored):
         expected["Preview.bmp"] = sha256(bitmap()).hexdigest()
     if actual != expected:
         raise ValueError(f"Image hashes differ in {folder.name}: {actual}")
+    version_nodes = machine.findall(".//SCType[@ID='MachineMakerVersion']")
+    if mode == "SelectiveEditor":
+        entry, = machine.findall("SCType[@ID='MachineMakerVersion']")
+        if (version_nodes != [entry] or entry.get("Type") != "String" or entry.get("Enabled") != "False"
+                or entry.get("DefaultValue") != editor["bundleVersion"]
+                or entry.get("IsNightBuildVersion") != str(editor["isNightBuildVersion"])):
+            raise ValueError(f"Unexpected version attributes {entry.attrib}")
+        machine.remove(entry)
+    elif version_nodes:
+        raise ValueError("Unexpected version in control")
     # Compare the entire machine subtree with the matching control pass.
-    # Only identities generated per run and the four tested elements may differ.
+    # Only generated identities and the individually checked metadata may differ.
     machine.set("ID", "test")
     machine.find("Name").set("DefaultValue", "test")
     machine.find("GUID").set("DefaultValue", "test")
@@ -83,12 +93,15 @@ def check_output(folder, report, hashes, children, mode, restored):
     return ET.canonicalize(ET.tostring(machine, encoding="unicode"), strip_text=True), ids
 
 
-def verify(server, installation, cam_exe, keep_selective=None):
+def verify(server, installation, cam_exe, keep_selective=None, editor=None):
     job, plan, _ = inspect(EXAMPLE / "fixed-x-mcp20")
     children = [key for key in plan if key != "X"]
     hashes = {p: h for p, h in job["hashes"].items() if p.endswith(".osd")}
     probe = Path(__file__).with_name("Probe-FixedImages.ps1").resolve()
-    for mode in ("Control", "Fields", "Fresh", "Reference", "Full", "Selective", "FullMarked", "SelectiveMarked"):
+    modes = ("Control", "Fields", "Fresh", "Reference", "Full", "Selective", "FullMarked", "SelectiveMarked")
+    if editor is not None:
+        modes = ("Selective", "SelectiveEditor")
+    for mode in modes:
         with TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             inputs = {"Slide": tetrahedron(SLIDE), "Head": EMPTY}
@@ -111,11 +124,11 @@ def verify(server, installation, cam_exe, keep_selective=None):
             if not all(first[k] == second[k] for k in ("id", "guid")):
                 raise ValueError("Identity changed")
             start, = root.glob("MM09_*")
-            before = check_output(start, first, hashes, children, mode, False)
-            after = check_output(root / "restored", second, hashes, children, mode, True)
+            before = check_output(start, first, hashes, children, mode, False, editor)
+            after = check_output(root / "restored", second, hashes, children, mode, True, editor)
             if before != after:
                 raise ValueError(f"{mode}: XML outside the card changed after reload")
-            if mode == "Control":
+            if mode == modes[0]:
                 control = before[0]
             elif before[0] != control:
                 raise ValueError(f"{mode}: XML outside the card changed")

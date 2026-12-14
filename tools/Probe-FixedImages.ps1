@@ -10,11 +10,24 @@ param(
     [switch] $WithoutX,
     [switch] $OccurrencePlan,
     [switch] $ReadTransferred,
-    [ValidateSet('Control','Fresh','Fields','Reference','Full','Selective','FullMarked','SelectiveMarked')]
+    [ValidateSet('Control','Fresh','Fields','Reference','Full','Selective','FullMarked','SelectiveMarked','SelectiveEditor')]
     [string] $CardCase
 )
 $ErrorActionPreference = 'Stop'
 if ($CardCase -and (!$OccurrencePlan -or $ReadTransferred)) {throw 'expected isolated card case'}
+if ($CardCase -eq 'SelectiveEditor') {
+    $files=Join-Path $MachineMaker 'MachineMaker_Data'
+    $settingsHash=(Get-FileHash -LiteralPath (Join-Path $files 'globalgamemanagers')).Hash
+    $assemblyHash=(Get-FileHash -LiteralPath (Join-Path $files 'Managed/Assembly-CSharp.dll')).Hash
+    $coreHash=(Get-FileHash -LiteralPath (Join-Path $files 'Managed/MachineCore.dll')).Hash
+    $builds=Get-Content -Raw -LiteralPath "$PSScriptRoot/../contracts/layout/editor-builds.json" | ConvertFrom-Json
+    $matchesForBuild=@($builds | Where-Object {
+        $_.globalManagersSha256 -eq $settingsHash -and $_.assemblySha256 -eq $assemblyHash -and
+        $_.coreSha256 -eq $coreHash -and $_.isNightBuildVersion -is [bool]
+    })
+    if ($matchesForBuild.Count -ne 1) {throw 'unreviewed editor build'}
+    $editorBuild=$matchesForBuild[0]
+}
 & "$PSScriptRoot/Probe-Template.ps1" -MachineMaker $MachineMaker -CamExe $CamExe | Out-Null
 if (!('MM19LayoutHost' -as [type])) {
     Add-Type -TypeDefinition @'
@@ -236,7 +249,7 @@ function Invoke-FixedImageRoundTrip($machine, $nodes, $previous, $priorCard) {
         } elseif ($CardCase -ne 'Fields') {
             [IO.File]::Copy($inputBmp,$bmp,$false)
         }
-        if ($CardCase -in 'Selective','SelectiveMarked') {
+        if ($CardCase -in 'Selective','SelectiveMarked','SelectiveEditor') {
             [void]$ext::AddChildObject($collection, 'GUID', $guid)
             [void]$ext::AddChildObject($collection, 'Name', $name)
             [void]$ext::SetValueToFoundChildType($collection,'Image',[IO.Path]::GetFileName($bmp))
@@ -273,6 +286,10 @@ function Invoke-FixedImageRoundTrip($machine, $nodes, $previous, $priorCard) {
         $node.VisualModel.Location.SetMatrixD([ref]$requested)
     }
     [void]$data::SaveMillingMachine($schema,$machine)
+    if ($CardCase -eq 'SelectiveEditor') {
+        $metadata=[Assets.Scripts.Serialization.MachineScheme.MachineSchemeData.MachineMakerData]
+        $metadata::SetMachineMakerData($collection,$editorBuild.bundleVersion,$editorBuild.isNightBuildVersion)
+    }
     if(!$writer::SaveToPath($save.GetResultSCCollection(), $path)){throw 'save'}
     $doc=[xml][IO.File]::ReadAllText($path)
     if(!$writer::CheckSchemeContentHash($doc)){throw 'hash'}
@@ -314,6 +331,17 @@ function Invoke-FixedImageRoundTrip($machine, $nodes, $previous, $priorCard) {
     if ($CardCase) {
         $item=$load.MachineCollectionItem
         if ($item.Caption -cne 'MM09 card test') {throw 'unexpected caption'}
+        $versionNode=$ext::GetChildById($item,'MachineMakerVersion')
+        if ($CardCase -eq 'SelectiveEditor') {
+            if ($null -eq $versionNode -or $versionNode.DefaultValue -cne $editorBuild.bundleVersion) {
+                throw 'editor version mismatch'
+            }
+            $flag=[Assets.Scripts.Model.MachineScheme.SCTypeAttribute]::IsNightBuildVersion
+            if (!$ext::HasAttribute($versionNode,$flag) -or
+                $ext::GetAttributeValue($versionNode,$flag) -cne $editorBuild.isNightBuildVersion.ToString()) {
+                throw 'editor build flag mismatch'
+            }
+        } elseif ($null -ne $versionNode) {throw 'unexpected editor metadata'}
         $card=[ordered]@{}
         foreach ($field in 'Image','Group') {
             $child=$ext::GetChildByType($item,$field)
