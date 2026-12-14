@@ -21,7 +21,7 @@ PROBE = Path(__file__).resolve().with_name("Probe-GenericLayouts.ps1")
 PARENTS = {"AxisX1": "Schema/AxisY1/AxisX1", "AxisB": "Schema/AxisY1/AxisX1/AxisB"}
 
 
-def run_core(version, root):
+def run_core(version, root, *, angle_precision=False):
     install = Path(os.environ["ProgramData"]) / f"Sprut Technology/SprutCAM/Version {version}/MachineMaker"
     # The host provides this path to the template reader, without starting sc.exe.
     cam = Path(os.environ["ProgramFiles"]) / f"Sprut Technology/SprutCAM {version}/Bin64/sc.exe"
@@ -29,7 +29,8 @@ def run_core(version, root):
     scratch.mkdir()
     env = dict(os.environ, TEMP=str(scratch), TMP=str(scratch), TMPDIR=str(scratch))
     subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", PROBE,
-                    "-MachineMaker", install, "-CamExe", cam, "-SwissPairFolder", root],
+                    "-MachineMaker", install, "-CamExe", cam, "-SwissPairFolder", root,
+                    *(["-SwissAnglePrecision"] if angle_precision else [])],
                    env=env, cwd=root, creationflags=subprocess.CREATE_NO_WINDOW, check=True, timeout=90)
 
 

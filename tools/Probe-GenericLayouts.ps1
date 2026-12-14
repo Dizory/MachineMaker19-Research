@@ -10,9 +10,11 @@ param(
     [switch] $SwissHolderPoses,
     [switch] $SwissSocketPairs,
     [switch] $SwissCapacity,
-    [string] $SwissPairFolder
+    [string] $SwissPairFolder,
+    [switch] $SwissAnglePrecision
 )
 $ErrorActionPreference = 'Stop'
+if ($SwissAnglePrecision -and !$SwissPairFolder) { throw 'Angle precision requires the synthetic Pair folder' }
 if ($SwissSocketPairs) { $SwissHolderPoses = $true }
 if ($SwissHolderPoses) {
     if ($SwissToolBlocks -or $SwissCapacity -or $TryB2Address) { throw 'Use -SwissHolderPoses on its own' }
@@ -53,7 +55,13 @@ if ($SwissPairFolder) {
     # Private sandbox prepared by verify_swiss_pair_core.py. No triangle placeholders.
     $inputs = Join-Path $SwissPairFolder 'inputs'
     $output = New-Item -ItemType Directory -Path (Join-Path $SwissPairFolder 'schemes')
-    $rows = foreach ($case in (0,0),(45,0),(90,0),(45,45),(90,90)) {
+    $cases = if ($SwissAnglePrecision) {
+        (45,0),(30,0),(0,90),(90,45),(12.5,73.75),(0.1,0),(30.12345,0),(12.345,12.345),
+        (0.0009765625,0),(0,0.0009765625),(0.001953125,0),(89.9990234375,0),(12.25,89.9990234375)
+    } else {
+        (0,0),(45,0),(90,0),(45,45),(90,90)
+    }
+    $rows = foreach ($case in $cases) {
         $angle, $design = $case
         $machine = [Assets.Scripts.Model.Mechanisms.SwissType2FBMachine]::new()
         $machine.ProcessInitNodesAddressables([MM19LayoutHost]::Assembly.Mechanisms)
@@ -64,7 +72,7 @@ if ($SwissPairFolder) {
         $folder = New-Item -ItemType Directory -Path (Join-Path $output.FullName "I${angle}_D$design")
         & "$PSScriptRoot/Probe-SwissXml.ps1" -Machine $machine -Folder $folder.FullName `
             -Variant $variants[0].Item2 -Blocks Main -HolderPoses -SocketPairs `
-            -Initial $angle -Design $design -PairInputs $inputs
+            -Initial $angle -Design $design -PairInputs $inputs -MeasureAngles:$SwissAnglePrecision
     }
     $rows | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $output.FullName 'poses.json') -Encoding utf8 -NoNewline
     return

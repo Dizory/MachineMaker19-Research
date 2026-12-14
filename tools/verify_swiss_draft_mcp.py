@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 
 from step_confirmation import digest
 from step_pair import step_assembly
-from swiss_pair_images import CASES
+from swiss_pair_images import CASES as SAVED_CASES
 from verify_base_points import saved_points
 from verify_fixed_transfer import snapshot
 from verify_layout import compare
@@ -21,7 +21,9 @@ from verify_step_geometry_mcp import expected_geometry, inspect, inventory, unch
 from verify_step_import_mcp import import_step, read_package, stdio_session
 from verify_step_units import SCALES
 from verify_swiss_local_reference import reference
-from verify_swiss_manual_b_mcp import CENTER, IDENTITY, check_matrix, check_number, rotate_about_center, setup
+from verify_swiss_manual_b_mcp import (
+    CENTER, IDENTITY, check_matrix, check_number, multiply, rotate_about_center, setup,
+)
 from verify_swiss_pair_core import check_reverse, check_schema
 from verify_swiss_placements_mcp import check_point, transform_point
 from verify_swiss_step_images_mcp import TOOL as IMAGES, check_pair_edge
@@ -31,6 +33,13 @@ from verify_swiss_step_mcp import ASSEMBLY_TO_X1, verify_preview
 TOOL = "create_swiss_step_draft"
 PROFILE = "SWISS_DRAFT_PROFILE"
 PARENTS = {"fixed": "AxisX1", "rotating": "AxisB"}
+CASES = SAVED_CASES + (
+    (30, 0), (0, 90), (90, 45), (12.5, 73.75), (0, 30), (45.25, 12.5),
+    (0.001953125, 0), (89.984375, 0.0625), (89.9375, 0.0625), (0, 0.001953125),
+)
+LOSSY_ANGLES = ((0.1, 0), (0, 0.1), (12.345, 12.345), (30.12345, 0),
+                (0.0009765625, 0), (0, 0.0009765625), (89.9990234375, 0), (12.25, 89.9990234375))
+REFERENCE_EDGE_ANGLES = {0, 45, 90}
 
 
 def check_rejections(send, root, request, receipt, source_model):
@@ -53,7 +62,6 @@ def check_rejections(send, root, request, receipt, source_model):
         (dict(bindings=[dict(first, nodeId="unrecognized-part"), second]), "POSE_SOURCE"),
         (dict(bindings=[first, dict(second, nodeId=first["nodeId"])]), "POSE_DUPLICATE"),
         (dict(bindings=[second]), "POSE_INCOMPLETE"),
-        (dict(setup=setup(30, 0)), PROFILE),
         (dict(setup=setup(45, 0, thickness=11)), PROFILE),
         (dict(setup=setup(45, 0, center=[12.5, -25.25, 38.75])), PROFILE),
         (dict(bindings=[first, dict(second, branch=first["branch"])]), PROFILE),
@@ -113,14 +121,15 @@ def check_image(row, path, branch, occurrence, source, expected_pose, to_x1, eff
     expected_points = {tuple(p) for p in occurrence["points"]}
     if by_vertex.keys() != expected_points:
         raise ValueError(f"{path}: saved point set does not match the STEP occurrence")
-    world_rotation = rotate_about_center(effective, CENTER) if branch == "rotating" else IDENTITY
+    rotating = branch == "rotating"
+    expected_x1 = (multiply(rotate_about_center(effective, CENTER), ASSEMBLY_TO_X1)
+                   if rotating else ASSEMBLY_TO_X1)
     for point, local in zip(source_points, output_points, strict=True):
         check_point(local, transform_point(expected_pose, point), f"{path} local point")
-        x1 = transform_point(ASSEMBLY_TO_X1, point)
-        check_point(transform_point(to_x1, local), transform_point(world_rotation, x1), f"{path} point in X1")
-    if reverse:
+        check_point(transform_point(to_x1, local), transform_point(expected_x1, point), f"{path} point in X1")
+    if reverse and (not rotating or effective in REFERENCE_EDGE_ANGLES):
         check_reverse(parent, by_vertex, to_x1, effective)
-    elif branch == "rotating":
+    elif not reverse and rotating and effective in REFERENCE_EDGE_ANGLES:
         check_pair_edge(source, saved, to_x1, effective)
     return saved
 
@@ -150,7 +159,11 @@ def check_draft(send, root, scratch, request, geometry, models, parents, rotatin
                  editorVerified=False, camVerified=False, motionChecked=False, chChecked=False), result)
     value = request["setup"]
     angle, design = value["initialDeg"], value["designDeg"]
+    effective = angle - design
     check_xml(xml, angle, design, editor_version, guid, seen)
+    rotating_parent = parents.get((angle, design))
+    if rotating_parent is None:
+        rotating_parent = multiply(rotate_about_center(effective, CENTER), parents[0, 0])
 
     branches = {binding["nodeId"]: binding["branch"] for binding in request["bindings"]}
     if not isinstance(rows, list) or len(rows) != len(branches):
@@ -169,7 +182,7 @@ def check_draft(send, root, scratch, request, geometry, models, parents, rotatin
             raise ValueError(f"Expected a regular OSD: {path}")
         files[model] = check_image(by_id[node_id], path, branch, occurrence, models[occurrence["model"]],
                                    ASSEMBLY_TO_X1 if fixed else rotating,
-                                   IDENTITY if fixed else parents[angle, design], angle - design, reverse)
+                                   IDENTITY if fixed else rotating_parent, effective, reverse)
 
     compare(dict(schema="mm.swiss-files/1", files=[
         dict(path=name, size=len(files[name]), sha256=digest(files[name])) for name in sorted(files)
@@ -237,6 +250,12 @@ def verify(server, version, root, reverse):
         request = dict(path=str(confirmed), manifestSha256=pin, setup=setup(0, 0), bindings=bindings[::-1],
                        assemblyToX1=dict(frame="X1", units="mm", matrixRowMajor=ASSEMBLY_TO_X1))
         check_rejections(send, root, request, receipt, confirmed.parent / geometry["occurrences"][0]["model"])
+        before = inventory(root)
+        for angle, design in LOSSY_ANGLES:
+            args = dict(request, setup=setup(angle, design))
+            verify_preview(send, args, geometry, f"preview only {angle}/{design}")
+            call(send, TOOL, args, "SWISS_ANGLE_PRECISION")
+            unchanged(root, before)
         if not reverse:
             check_other_packages(send, root, work, scratch, request, allocated, version)
 

@@ -1,9 +1,10 @@
 #requires -Version 7.0
 # Invoked by Probe-GenericLayouts.ps1 -SwissRoundTrip after setting up the host.
 param($Machine, [string] $Folder, [string] $Variant, [string] $Triangle, [switch]$RenameB, [string] $Blocks,
-      [switch] $HolderPoses, [int] $Initial, [int] $Design, [switch] $SocketPairs, [double] $Thickness = 10,
-      [string] $PairInputs)
+      [switch] $HolderPoses, [double] $Initial, [double] $Design, [switch] $SocketPairs, [double] $Thickness = 10,
+      [string] $PairInputs, [switch] $MeasureAngles)
 $ErrorActionPreference = 'Stop'
+if ($MeasureAngles -and (!$PairInputs -or !$HolderPoses)) { throw 'Expected a Pair angle probe' }
 $save = [Assets.Scripts.Model.Assembly.AssemblySerializationSession]::new()
 $load = [Assets.Scripts.Model.Assembly.AssemblyDeserializationSession]::new()
 [MM19LayoutHost]::SaveSession = $save
@@ -47,6 +48,10 @@ $conn.Max = 90
 if ($HolderPoses) {
     $conn.Home = $Initial
     $conn.DesignTimeValue = $Design
+    if ($MeasureAngles) {
+        $assignedAngles = @([double]$conn.Home, [double]$conn.DesignTimeValue)
+        $angleTypes = @($conn.Home.GetType().FullName, $conn.DesignTimeValue.GetType().FullName)
+    }
 }
 if ($Blocks) {
     function Add-ProbeHolder($block, [int]$number) {
@@ -179,7 +184,7 @@ if ($Blocks) {
         throw "Unexpected holder position $path"
     }
     if ($HolderPoses) {
-        if ($joint.Home -ne $Initial -or $joint.DesignTimeValue -ne $Design -or
+        if ((!$MeasureAngles -and ([double]$joint.Home -ne $Initial -or [double]$joint.DesignTimeValue -ne $Design)) -or
             $restored.GetParent().AxisParameters.Address -ne 'X1') { throw "Axis mismatch $id" }
         $x1 = $machineBack.GetNodeRealWorldD($restored.GetParent(), $null)
         function Get-X1Matrix($node) {
@@ -201,12 +206,32 @@ if ($Blocks) {
         $pose = [ordered]@{
             Template = $Variant
             Parent = $restored.GetParent().AxisParameters.Address
-            Initial = $joint.Home
-            Design = $joint.DesignTimeValue
+            Initial = [double]$joint.Home
+            Design = [double]$joint.DesignTimeValue
             AxisB = @(Get-X1Matrix $restored)
             Lathe7 = @(Get-X1Matrix $turn[0])
             Axial11 = @(Get-X1Matrix $main[0])
             File = $path
+        }
+        if ($MeasureAngles) {
+            $pose.Requested = @($Initial, $Design)
+            $pose.Assigned = $assignedAngles
+            $pose.AngleTypes = $angleTypes
+            # Inspect inherited properties on the loaded copy, including fields omitted from XML.
+            function Get-SwissTemplateField([string] $query) {
+                $node = $load.MachineCollectionItem
+                foreach ($key in $query.Split('/')) {
+                    $child = $ext::GetChildByType($node, $key)
+                    if (!$child) { $child = $ext::GetChildById($node, $key) }
+                    if (!$child) { throw "Missing $query" }
+                    $node = $child
+                }
+                return $node.DefaultValue
+            }
+            $pose.Group = Get-SwissTemplateField 'Group'
+            $pose.Image = Get-SwissTemplateField 'Image'
+            $pose.ParameterName = Get-SwissTemplateField 'Schema/AxisY1/AxisX1/AxisB/ParameterName'
+            $pose.Address = Get-SwissTemplateField 'MachineStateParameters/AxisBPos/Address'
         }
         if ($SocketPairs) {
             if ($doc.SelectSingleNode('/SCCollection/SCType/GUID').DefaultValue -ne $guid) { throw "Missing GUID $id" }
