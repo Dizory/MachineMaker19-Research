@@ -81,14 +81,15 @@ def export(installation, root):
             raise ValueError("Unexpected OSD digest or CH")
         counts = geometry(data, index)
         results.append((node["id"], node["name"], len(data), *counts, model["sha256"]))
-    return len(doc["nodes"]), results
+    return len(doc["nodes"]), results, manifest, report
 
 
 def verify(installation):
     attempts = []
     for _ in range(2):
         with TemporaryDirectory() as temp:
-            attempts.append(export(installation, Path(temp).resolve()))
+            count, rows, _, _ = export(installation, Path(temp).resolve())
+            attempts.append((count, rows))
     (count, first), (again, second) = attempts
     if count != again:
         raise ValueError("Tree size changed")
