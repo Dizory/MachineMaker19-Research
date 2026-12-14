@@ -99,13 +99,20 @@ if ($OccurrencePlan) {
 if ($ReadTransferred) {
     if (!$OccurrencePlan -or $nodes.Count -ne 3) {throw 'expected the fixed X sample'}
     $job=Get-Content -LiteralPath "$CaseRoot/transfer.json" -Raw | ConvertFrom-Json -AsHashtable
-    if ($job.id -cnotmatch '^MM_[a-f0-9]{32}\z') {throw 'draft identity'}
+    $hasCard=$job.ContainsKey('bitmapPresent')
+    if ($hasCard) {
+        if ($job.id -cnotmatch '^MM09_[a-f0-9]{32}\z' -or $job.bitmapPresent -isnot [bool]) {
+            throw 'card identity'
+        }
+    } elseif ($job.id -cnotmatch '^MM_[a-f0-9]{32}\z') {throw 'draft identity'}
     $folder=Join-Path $CaseRoot 'Копия станка'
     $path=Join-Path $folder ($job.id+'.xml')
     $locks=[Collections.Generic.List[IO.FileStream]]::new()
     try {
         # Deny fallback to the private fixture while its relocated copy is being loaded.
-        foreach ($name in @($job.id+'.xml') + @($nodes.Keys | ForEach-Object {"Images/$_.osd"})) {
+        $files=@($job.id+'.xml') + @($nodes.Keys | ForEach-Object {"Images/$_.osd"})
+        if ($hasCard) {$files+='Preview.bmp'}
+        foreach ($name in $files) {
             $source=Join-Path $job.source $name
             $locks.Add([IO.File]::Open($source,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None))
             try {
@@ -114,7 +121,10 @@ if ($ReadTransferred) {
             } catch [IO.IOException] {
                 if (($_.Exception.HResult -band 65535) -ne 32) {throw}
             }
-            if ((Get-FileHash -LiteralPath (Join-Path $folder $name)).Hash -ne $job.hashes[$name]) {throw 'copy hash'}
+            $target=Join-Path $folder $name
+            if ($name -ceq 'Preview.bmp' -and !$job.bitmapPresent) {
+                if (Test-Path -LiteralPath $target) {throw 'unexpected bitmap'}
+            } elseif ((Get-FileHash -LiteralPath $target).Hash -ne $job.hashes[$name]) {throw 'copy hash'}
         }
         $doc=[xml][IO.File]::ReadAllText($path)
         if (!$writer::CheckSchemeContentHash($doc)) {throw 'scheme hash'}
@@ -126,6 +136,14 @@ if ($ReadTransferred) {
         $load.SetSCCollectionItems($loader::LoadSCCollectionItemsFromPath($path),$path)
         $back=$conv::LoadMechanismFromXML($load.Schema,$folder,$true).GetAwaiter().GetResult()
         if ($back.Count -ne 1 -or $back[0].Nodes.Count -ne 7 -or $back[0].AxesCount -ne 6) {throw 'count'}
+        if ($hasCard) {
+            $item=$load.MachineCollectionItem
+            if ($item.Caption -cne 'MM09 card test' -or
+                $ext::GetChildByType($item,'GUID').DefaultValue -cne $job.guid -or
+                $ext::GetChildByType($item,'Name').DefaultValue -cne $job.id -or
+                $ext::GetChildByType($item,'Group').DefaultValue -cne 'Milling' -or
+                $ext::GetChildByType($item,'Image').DefaultValue -cne 'Preview.bmp') {throw 'card metadata'}
+        }
         $seen=@{}
         $matrices=@{}
         foreach ($node in $back[0].Nodes) {
@@ -155,7 +173,7 @@ if ($ReadTransferred) {
             $values=foreach ($r in 0..3) {foreach ($c in 0..3) {$pose[$r,$c]}}
             $matrices.Add($key,$values)
         }
-        if ($matrices.Count -ne 3 -or $locks.Count -ne 4) {throw 'missing file'}
+        if ($matrices.Count -ne 3 -or $locks.Count -ne $files.Count) {throw 'missing file'}
         $matrices | ConvertTo-Json -Compress
     } finally {
         foreach ($handle in $locks) {$handle.Dispose()}

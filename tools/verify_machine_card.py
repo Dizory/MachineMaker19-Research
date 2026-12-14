@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+from shutil import copytree
 import struct
 import subprocess
 from tempfile import TemporaryDirectory
@@ -82,7 +83,7 @@ def check_output(folder, report, hashes, children, mode, restored):
     return ET.canonicalize(ET.tostring(machine, encoding="unicode"), strip_text=True), ids
 
 
-def verify(server, installation, cam_exe):
+def verify(server, installation, cam_exe, keep_selective=None):
     job, plan, _ = inspect(EXAMPLE / "fixed-x-mcp20")
     children = [key for key in plan if key != "X"]
     hashes = {p: h for p, h in job["hashes"].items() if p.endswith(".osd")}
@@ -120,6 +121,10 @@ def verify(server, installation, cam_exe):
                 raise ValueError(f"{mode}: XML outside the card changed")
             if any(sha256((root / p).read_bytes()).hexdigest() != h for p, h in original.items()):
                 raise ValueError("Input changed")
+            if mode == "Selective" and keep_selective is not None:
+                copytree(start, keep_selective)
+                if snapshot(keep_selective) != snapshot(start):
+                    raise ValueError("Selective copy differs")
             print(f"{mode}: XML, MachineCollectionItem, BMP, identity, tree and three OSD hashes verified")
 
 
@@ -127,5 +132,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("server", "installation", "cam_exe"):
         parser.add_argument(arg, type=Path)
+    parser.add_argument("--keep-selective", type=Path, help="New folder for the first Selective draft")
     args = parser.parse_args()
-    verify(*(p.resolve(strict=True) for p in (args.server, args.installation, args.cam_exe)))
+    verify(*(p.resolve(strict=True) for p in (args.server, args.installation, args.cam_exe)),
+           keep_selective=args.keep_selective)

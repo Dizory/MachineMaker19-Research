@@ -1,10 +1,11 @@
-"""On Windows, relocate only private --keep outputs of verify_fixed_drafts.py."""
+"""Relocate synthetic fixed-axis drafts and verify the copies under Windows."""
 import argparse
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
-from shutil import copytree
+from shutil import copytree, ignore_patterns
 from stat import FILE_ATTRIBUTE_REPARSE_POINT
 import subprocess
 from tempfile import TemporaryDirectory
@@ -57,10 +58,43 @@ def inspect(folder):
     return dict(id=xml.stem, guid=guid, hashes=hashes), plan, error
 
 
+def read_copy(server, source, job, plan, error, version, reader, installation, cam):
+    probe = Path(__file__).with_name("Probe-FixedImages.ps1").resolve()
+    with TemporaryDirectory() as temp:
+        root = Path(temp).resolve()
+        expected = job["hashes"].copy()
+        omit = job.get("bitmapPresent") is False
+        if omit:
+            del expected["Preview.bmp"]
+        copy = copytree(source, root / "Копия станка", ignore=ignore_patterns("Preview.bmp") if omit else None)
+        if snapshot(copy) != expected:
+            raise ValueError("Transfer changed a file")
+        if "bitmapPresent" not in job and inspect(copy) != (job, plan, error):
+            raise ValueError("Transferred draft differs from source")
+        (root / "cases.json").write_text(json.dumps(plan), encoding="utf-8")
+        (root / "transfer.json").write_text(json.dumps(dict(job, source=str(source))), encoding="utf-8")
+        result = subprocess.run(["pwsh", "-NoProfile", "-File", str(probe), "-Server", str(server),
+                                 "-MachineMaker", str(installation), "-CamExe", str(cam),
+                                 "-CaseRoot", str(root), "-OccurrencePlan", "-ReadTransferred"],
+                                capture_output=True, timeout=90, cwd=root,
+                                env=dict(os.environ, TEMP=temp, TMP=temp, TMPDIR=temp))
+        if result.returncode:
+            raise ValueError(result.stderr.decode("utf-8", "replace")[-950:])
+        restored = json.loads(result.stdout.decode("utf-8-sig"))
+        if restored.keys() != plan.keys():
+            raise ValueError("Missing image")
+        for key in plan:
+            if not all(abs(a-b) <= TOLERANCE for a, b in
+                       zip(restored[key], plan[key]["matrix"], strict=True)):
+                raise ValueError("Reader returned a different pose")
+        if snapshot(source) != job["hashes"] or snapshot(copy) != expected:
+            raise ValueError("Source or transferred files changed")
+        print(f"{version} -> {reader}: 7 nodes, 3 poses, {len(job['hashes'])} source locks, max point error {error:.3g}")
+
+
 def verify(server, sources, readers):
     identities = set()
     reference = None
-    probe = Path(__file__).with_name("Probe-FixedImages.ps1")
     for version, source in sources.items():
         job, plan, error = inspect(source)
         check_sibling_rejections(source / (job["id"] + ".xml"), [k for k in plan if k != "X"], {"X"})
@@ -72,29 +106,7 @@ def verify(server, sources, readers):
             raise ValueError("The two writers produced different OSD bytes")
         reference = images
         for reader, (installation, cam) in readers.items():
-            with TemporaryDirectory() as temp:
-                root = Path(temp).resolve()
-                copy = copytree(source, root / "Копия станка")
-                if inspect(copy) != (job, plan, error):
-                    raise ValueError("Transfer changed a file")
-                (root / "cases.json").write_text(json.dumps(plan), encoding="utf-8")
-                (root / "transfer.json").write_text(json.dumps(dict(job, source=str(source))), encoding="utf-8")
-                result = subprocess.run(["pwsh", "-NoProfile", "-File", str(probe), "-Server", str(server),
-                                         "-MachineMaker", str(installation), "-CamExe", str(cam),
-                                         "-CaseRoot", str(root), "-OccurrencePlan", "-ReadTransferred"],
-                                        capture_output=True, timeout=90)
-                if result.returncode:
-                    raise ValueError(result.stderr.decode("utf-8", "replace")[-950:])
-                restored = json.loads(result.stdout.decode("utf-8-sig"))
-                if restored.keys() != plan.keys():
-                    raise ValueError("Missing image")
-                for key in plan:
-                    if not all(abs(a-b) <= TOLERANCE for a, b in
-                               zip(restored[key], plan[key]["matrix"], strict=True)):
-                        raise ValueError("Reader returned a different pose")
-                if snapshot(source) != job["hashes"] or snapshot(copy) != job["hashes"]:
-                    raise ValueError("Source or transferred files changed")
-                print(f"{version} -> {reader}: 7 nodes, 3 poses, 4 source locks, max point error {error:.3g}")
+            read_copy(server, source, job, plan, error, version, reader, installation, cam)
 
 
 if __name__ == "__main__":
