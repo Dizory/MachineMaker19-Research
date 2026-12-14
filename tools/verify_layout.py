@@ -2,6 +2,7 @@
 import argparse
 from copy import deepcopy
 from hashlib import sha256
+from itertools import permutations
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -225,7 +226,41 @@ def check_export(send, installation, layout):
     print("MM-09 export inputs passed: 11 states, six blockers, read-only recovery")
 
 
-def verify(server, cases=(), rejections=(), installation=None, placements=False, export_check=False):
+def check_binding_orders(check, layout):
+    """Reproduce the two independent cases from Research #1, comment 7690877777."""
+    first = EXAMPLE.parent / "example.mm.json"
+    original = load(first)
+    left = dict(nodeId="/Items/0", target="X")
+    right = dict(nodeId="/Items/1", target="Y")
+    expected = dict(schema="mm.layout-preview/1", units="unknown", nodes=layout["nodes"],
+                    assignments=[dict(**b, model="images/bracket.osd") for b in (left, right)],
+                    diagnostics=original["diagnostics"], geometryChecked=False)
+    check(first, dict(nodes=layout["nodes"], bindings=[right, left]), answer=expected)
+
+    doc = load(EXAMPLE / "example.mm.json")
+    for node in doc["nodes"][:2]:
+        node["model"] = "images/slide.osd"
+    nodes = [layout["nodes"][i] for i in (1, 3, 0, 2)]
+    targets = ("Base", "Z", "X", "Y", "Z")
+    rows = [dict(nodeId=n["id"], target=t, model=n["model"])
+            for n, t in zip(doc["nodes"], targets, strict=True)]
+    bindings = [dict(nodeId=r["nodeId"], target=r["target"]) for r in rows]
+    expected = dict(schema="mm.layout-preview/1", units="mm", nodes=nodes,
+                    assignments=rows, diagnostics=doc["diagnostics"], geometryChecked=False)
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "five.mm.json"
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        for order in permutations(bindings):
+            check(path, dict(nodes=nodes, bindings=order), answer=expected)
+        for target in ("Base", "X"):
+            twice = bindings + [dict(nodeId="", target=target)]
+            check(path, dict(nodes=nodes, bindings=twice), code="LAYOUT_DUPLICATE")
+        check(path, dict(nodes=nodes, bindings=bindings[1:]), code="LAYOUT_INCOMPLETE")
+    print("MM-09: 132 comparisons passed including the eight shared checks")
+
+
+def verify(server, cases=(), rejections=(), installation=None, placements=False, export_check=False,
+           binding_orders=False):
     manifest = EXAMPLE / "example.mm.json"
     layout = load(EXAMPLE / "layout.json")
     expected = load(EXAMPLE / "expected.json")
@@ -247,6 +282,8 @@ def verify(server, cases=(), rejections=(), installation=None, placements=False,
         for code, plan in invalid_layouts(layout):
             check(manifest, plan, code=code)
         check(manifest, layout, answer=expected)
+        if binding_orders:
+            check_binding_orders(check, layout)
         for source, plan, answer in cases:
             check(source, load(plan), answer=load(answer))
         for source, plan, code in rejections:
@@ -269,6 +306,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
     parser.add_argument("--placements", action="store_true", help="Check local poses and rejection codes")
+    parser.add_argument("--binding-orders", action="store_true", help="Compare repeated references and all 120 binding orders")
     parser.add_argument("--export-check", action="store_true", help="Check milling export inputs without writing a machine")
     parser.add_argument("--installation", type=Path, help="MachineMaker directory for local OSD checks")
     parser.add_argument("--case", nargs=3, action="append", default=[],
@@ -277,4 +315,5 @@ if __name__ == "__main__":
                         metavar=("MANIFEST", "LAYOUT", "ERROR_CODE"))
     args = parser.parse_args()
     verify(args.server.resolve(strict=True), args.case, args.reject,
-           args.installation.resolve(strict=True) if args.installation else None, args.placements, args.export_check)
+           args.installation.resolve(strict=True) if args.installation else None, args.placements,
+           args.export_check, args.binding_orders)
