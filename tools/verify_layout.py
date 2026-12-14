@@ -109,8 +109,8 @@ def check_placements(send, manifest, layout):
     poses = load(EXAMPLE / "poses.json")
     expected = load(EXAMPLE / "placed.json")
 
-    def check(data, code=None, path=manifest):
-        args = dict(path=str(path), layout=layout, poses=data)
+    def check(data, code=None, path=manifest, plan=layout, answer=expected):
+        args = dict(path=str(path), layout=plan, poses=data)
         result = send("tools/call", dict(name="preview_machine_placements", arguments=args))
         text = result["content"][0]["text"]
         if code is not None:
@@ -119,7 +119,7 @@ def check_placements(send, manifest, layout):
         elif result.get("isError"):
             raise ValueError(text[:160])
         else:
-            compare(expected, json.loads(text))
+            compare(answer, json.loads(text))
 
     check(poses)
     for code, mutate in (
@@ -145,9 +145,34 @@ def check_placements(send, manifest, layout):
         doc["units"] = "unknown"
         path.write_text(json.dumps(doc), encoding="utf-8")
         check(poses, "POSE_UNITS", path)
+    # Research #1 comment 7691755735. Keep Z translation, vary only R or the last row.
+    accepted = deepcopy(poses)
+    z = accepted["placements"][0]["matrixRowMajor"]
+    z[:3], z[4:7], z[8:11] = [1, 1e-9, 0], [0, 1, 0], [0, 0, 1]
+    answer = deepcopy(expected)
+    answer["assignments"][2]["matrixRowMajor"] = z
+    check(accepted, answer=answer)
+    for shear, scale, last in ((1.0001e-9, 1, 0), (0, 1.0000000004, 0), (0, 1, 1e-12)):
+        rejected = deepcopy(accepted)
+        m = rejected["placements"][0]["matrixRowMajor"]
+        m[0] = m[5] = m[10] = scale
+        m[1], m[12] = shear, last
+        check(rejected, "POSE_MATRIX")
+    check(accepted, answer=answer)
     check(poses)
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "base.mm.json"
+        doc, plan, data, answer = load(manifest), deepcopy(layout), deepcopy(poses), deepcopy(expected)
+        doc["nodes"][0]["model"] = "images/head.osd"
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        base = dict(nodeId="", target="Base")
+        matrix = [1, 0, 0, -10, 0, 0, -1, 50, 0, 1, 0, 60, 0, 0, 0, 1]
+        plan["bindings"].append(base)
+        data["placements"].append(dict(nodeId="", matrixRowMajor=matrix))
+        answer["assignments"].insert(0, dict(**base, model="images/head.osd", matrixRowMajor=matrix))
+        check(data, path=path, plan=plan, answer=answer)
     check_repeated_pose(send, layout)
-    print("MM-09 placements passed: three poses, 13 rejections, recovery and two local points")
+    print("MM-09 placements passed: 16 rejections, tolerance boundary, root order, recovery and two local points")
 
 
 def check_repeated_pose(send, layout):
