@@ -27,6 +27,27 @@ def check(send, root, inventory, expected=None, error=None):
         raise ValueError(f"Unexpected result for {root.name}")
 
 
+def balanced_copy(send, root, inventory, files):
+    """Reproduce @anzory's equal-total control, Research #1 comment 7699542919."""
+    part = "Images/XPartC713CF9B4B007470.osd"
+    base = files["Images/Base.osd"]
+    missing = ["Images/X.osd", "Preview.bmp"]
+    copy = {k: v for k, v in files.items() if k not in missing}
+    copy[part] = copy["Images/Extra.osd"] = base
+    copy["extra.txt"] = b"A" * 610
+    if any(len(d) != 10 or sum(map(len, d.values())) != 12046 for d in (files, copy)):
+        raise ValueError("Expected equal counts and lengths")
+    if len(base) != 448 or sum(a != b for a, b in zip(files[part], base, strict=True)) != 88:
+        raise ValueError("Unexpected byte differences")
+    materialize(root, copy)
+    expected = dict(matches=False, missing=missing, changed=[part], extra=["Images/Extra.osd", "extra.txt"])
+    if compare(root, inventory) != expected:
+        raise ValueError("Unexpected balanced comparison")
+    check(send, root, inventory, expected)
+    if {k: (root / k).read_bytes() for k in copy} != copy:
+        raise ValueError("Balanced copy changed")
+
+
 def verify(server, installation):
     with TemporaryDirectory() as temp, stdio_session(server, installation, timeout=90) as send:
         spec, = [t for t in send("tools/list", {})["tools"] if t["name"] == TOOL]
@@ -38,6 +59,7 @@ def verify(server, installation):
 
         folder = Path(temp).resolve()
         inventory, files = pinned()
+        balanced_copy(send, folder / "Одинаковый размер", inventory, files)
         changed_case = files.copy()
         changed_case["Images/x.osd"] = changed_case.pop("Images/X.osd")
         root = folder / "Регистр"
@@ -64,7 +86,7 @@ def verify(server, installation):
         check(send, root, inventory, dict(matches=True, missing=[], changed=[], extra=[]))
         if not compare(root, inventory)["matches"]:
             raise ValueError("Recovery changed the copy")
-        print("12 copy comparisons, 10 rejections and successful recovery")
+        print("13 copy comparisons including equal totals, 10 rejections and successful recovery")
 
 
 if __name__ == "__main__":
