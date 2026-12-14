@@ -10,11 +10,13 @@ param(
     [switch] $WithoutX,
     [switch] $OccurrencePlan,
     [switch] $ReadTransferred,
+    [switch] $ReferencePlan,
     [ValidateSet('Control','Fresh','Fields','Reference','Full','Selective','FullMarked','SelectiveMarked','SelectiveEditor')]
     [string] $CardCase
 )
 $ErrorActionPreference = 'Stop'
 if ($CardCase -and (!$OccurrencePlan -or $ReadTransferred)) {throw 'expected isolated card case'}
+if ($ReferencePlan -and $CardCase -ne 'Selective') {throw 'expected a synthetic reference case'}
 if ($CardCase -eq 'SelectiveEditor') {
     $files=Join-Path $MachineMaker 'MachineMaker_Data'
     $settingsHash=(Get-FileHash -LiteralPath (Join-Path $files 'globalgamemanagers')).Hash
@@ -205,6 +207,51 @@ foreach ($key in $nodes.Keys) {
     if ($hash -ne $plan[$key].sha256) {throw 'OSD_DIGEST_MISMATCH'}
 }
 
+function Set-ReferenceTranslation($location, $xyz) {
+    if ($xyz.Count -ne 3) {throw 'expected three coordinates'}
+    $pose=[MachineCore.Mathematics.Matrix4x4D]::Identity
+    foreach ($r in 0..2) {
+        if (![double]::IsFinite($xyz[$r])) {throw 'invalid translation'}
+        $pose."m${r}3"=[double]$xyz[$r]
+    }
+    $location.SetMatrixD([ref]$pose)
+}
+
+function Get-ReferenceFrame($mechanism) {
+    $frames=[ordered]@{}
+    foreach ($key in 'Tool','Workpiece') {
+        $connectors=@($mechanism."${key}Connectors")
+        if ($connectors.Count -ne 1) {throw 'unexpected holder count'}
+        $place=$connectors[0]
+        $frames[$key]=$mechanism.GetConnectionPlaceLocationFromBaseD($place)
+        $frames[$key+'Local']=$place.Location.MatrixD
+    }
+    foreach ($node in $mechanism.Nodes) {
+        $address=$node.AxisParameters.Address
+        if ($address) { $frames[$address]=$node.Location.MatrixD }
+    }
+    $result=[ordered]@{}
+    foreach ($key in $frames.Keys) {
+        $result[$key]=@(foreach ($r in 0..3) {foreach ($c in 0..3) { $frames[$key][$r,$c] }})
+    }
+    return $result
+}
+
+if ($ReferencePlan) {
+    $translations=Get-Content -Raw -LiteralPath "$CaseRoot/translations.json" | ConvertFrom-Json -AsHashtable
+    foreach ($address in 'Z','Y','X') {
+        $axis=@($machine.Nodes | Where-Object { $_.AxisParameters.Address -ceq $address })
+        if ($axis.Count -ne 1) {throw 'unexpected axis count'}
+        Set-ReferenceTranslation $axis[0].Location $translations[$address]
+    }
+    foreach ($key in 'Tool','Workpiece') {
+        $places=@($machine."${key}Connectors")
+        if ($places.Count -ne 1) {throw 'unexpected connector count'}
+        Set-ReferenceTranslation $places[0].Location $translations[$key]
+    }
+    $initial=Get-ReferenceFrame $machine
+}
+
 function Invoke-FixedImageRoundTrip($machine, $nodes, $previous, $priorCard) {
     $save=[Assets.Scripts.Model.Assembly.AssemblySerializationSession]::new()
     $load=[Assets.Scripts.Model.Assembly.AssemblyDeserializationSession]::new()
@@ -328,6 +375,10 @@ function Invoke-FixedImageRoundTrip($machine, $nodes, $previous, $priorCard) {
     }
     if($seen.Count -ne $nodes.Count){throw 'missing image'}
     $report=[pscustomobject]@{id=$name;guid=$guid;nodes=$back[0].Nodes.Count;axesCount=$back[0].AxesCount}
+    if ($ReferencePlan) {
+        $report | Add-Member -NotePropertyName initial -NotePropertyValue $initial
+        $report | Add-Member -NotePropertyName loadedFrames -NotePropertyValue (Get-ReferenceFrame $back[0])
+    }
     if ($CardCase) {
         $item=$load.MachineCollectionItem
         if ($item.Caption -cne 'MM09 card test') {throw 'unexpected caption'}
@@ -364,4 +415,4 @@ $priorCard=if ($CardCase) {$first.report} else {$null}
 $second=Invoke-FixedImageRoundTrip $first.loaded $first.nodes $first.images $priorCard
 $after=Get-ChildItem -LiteralPath $directory -File -Recurse | Get-FileHash
 if (Compare-Object $before $after -Property Path,Hash) {throw 'first draft changed'}
-@($first.report,$second.report) | ConvertTo-Json -Compress
+@($first.report,$second.report) | ConvertTo-Json -Depth 5 -Compress
