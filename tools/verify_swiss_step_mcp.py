@@ -116,7 +116,7 @@ def verify_rejections(send, root, arguments, original, geometry):
     return copied.parent, inventory(copied.parent)
 
 
-def verify(server, version, root):
+def verify(server, version, root, *, check_local=None):
     work, scratch, foreign_scratch = (root / name for name in ("STEP inputs", "server temp", "foreign temp"))
     for folder in (work, scratch, foreign_scratch):
         folder.mkdir(parents=True)
@@ -180,6 +180,11 @@ def verify(server, version, root):
                 swapped = [dict(b, branch="fixed" if b["branch"] == "rotating" else "rotating")
                            for b in args["bindings"]]
                 verify_preview(send, dict(args, bindings=swapped), expected, f"{unit} swapped branches")
+
+        if check_local is not None:
+            before = inventory(root)
+            check_local(send, cases)
+            unchanged(root, before)
 
         arguments, original, geometry = cases["mm", "Pair"]
         copied, before_copy = verify_rejections(send, root, arguments, original, geometry)

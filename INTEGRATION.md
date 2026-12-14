@@ -163,6 +163,8 @@
 
 ## MM-08 · Ручная B в Swiss Type A (X2 - Y)
 
+В [MachineMakerMcp 527ea08](https://github.com/Dizory/MachineMakerMcp/commit/527ea0882e9e110d926153939dfa576beaf993b4) инструмент `localize_swiss_step_placements` вычисляет [локальные позы для AxisX1 и AxisB](contracts/swiss/MM-08.md#локальные-позы-для-axisx1-и-axisb). При шести сочетаниях углов для каждой детали использована одна локальная матрица. На версиях 19 и 20 результат сверили через MachineCore на отдельных копиях OSD и сравнили координаты с предпросмотром.
+
 В [MachineMakerMcp b560de2](https://github.com/Dizory/MachineMakerMcp/commit/b560de2d3d5688e2b300c61d42cdd4a4d82545f4) появился `preview_swiss_step_placements`. [Проверены обе части блока из подтверждённого STEP](contracts/swiss/MM-08.md#предпросмотр-неподвижной-и-поворотной-частей-step) на версиях 19 и 20. Для девяти входов сверены матрицы и координаты вершин в X1. Файлы станка не создаются.
 
 В [MCP 0e5d3ac](https://github.com/Dizory/MachineMakerMcp/commit/0e5d3ace966950fd4662ae325a2547525e8ba95d) инструмент `preview_swiss_manual_b` возвращает статические преобразования неподвижной и поворотной частей в X1. [Протокол и команда проверки](contracts/swiss/MM-08.md#предпросмотр-двух-частей-блока-на-x1-через-mcp) разделяют сверку с двумя сериями MachineCore и расчёт встречного гнезда. Генерация схемы автомата и проверка движений в эту задачу не входят.
