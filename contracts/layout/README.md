@@ -4,6 +4,26 @@
 
 Вызовите `preview_machine_layout` с полным локальным путём `path` к [example.mm.json](example.mm.json) и объектом `layout` из [layout.json](layout.json). Сравните результат как JSON с [expected.json](expected.json). Порядок полей объекта не важен, порядок элементов массивов важен. Для независимой реализации достаточно тех же двух входов. Бинарные файлы не нужны.
 
+## Сверка через stdio
+
+Из корня Research с соседней рабочей копией MachineMakerMcp `8e8d395` или совместимой сборкой выполните команды в PowerShell. Нужны Python 3.11+ и .NET SDK 10.
+
+```powershell
+dotnet build ../MachineMakerMcp/MachineMakerMcp.slnx -c Release
+$server = "../MachineMakerMcp/src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll"
+python -B tools/verify_layout.py $server
+```
+
+[Скрипт](../../tools/verify_layout.py) сверяет полный ответ, шесть кодов ошибок и повторный запрос в одном сеансе. Сервер может выводить ожидаемые ошибки в stderr. Успешная сверка заканчивается строкой `MM-09 passed` и кодом выхода 0.
+
+Для независимых примеров добавьте `--case` с путями к манифесту, плану и ожидаемому JSON. Для отрицательного примера укажите `--reject` с манифестом, планом и кодом ошибки. Оба параметра можно повторять. Например, для файлов в каталоге `cases` команда выглядит так
+
+```powershell
+python -B tools/verify_layout.py $server --case cases/demo.mm.json cases/ok.json cases/expected.json --reject cases/demo.mm.json cases/missing.json LAYOUT_INCOMPLETE
+```
+
+Для локальной проверки использовали также синтетическое дерево с моделью в корне и вторым вхождением того же файла на дочернем узле. У обоих цель Base. Прошла проверка полного ответа и отказа при пустых привязках. Подмена `false` числом 0 в эталоне и неверный ожидаемый код ошибки по отдельности вызвали отказ скрипта.
+
 ## Правила первой проверки
 
 - Формат манифеста остаётся [mm.assembly/1](../README.md). В `layout.nodes` один корень Base с `parent=null` и по одному узлу X, Y, Z. Родитель каждого узла оси должен существовать, путь к Base не должен содержать циклов. Положение родителя в массиве произвольное.
