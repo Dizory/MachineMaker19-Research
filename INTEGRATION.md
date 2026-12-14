@@ -33,6 +33,8 @@
 
 В [MachineMakerMcp a61eb68](https://github.com/Dizory/MachineMakerMcp/commit/a61eb684cd621cc22ba88b0c53628ccd8cd710b2) восемь встроенных операций OSD работают без плагинов, Python и запуска CAD. Проверены чтение и запись, перенос, срез, обмен одной сеткой с .sc, ссылки XML и пакет с пустой осью. При точном совпадении размещённой сетки и наличии проверенного оригинала восстановлены все байты, включая Snap. При пересборке геометрии привязки теряются. [Андрей подтвердил все 12 позиций](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7711023561) и [разрешил использование своего кода указанной ревизии](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7711163456). Прежний внешний адаптер оставлен в истории.
 
+В [MachineMakerMcp d0208f2](https://github.com/Dizory/MachineMakerMcp/commit/d0208f213c7e20d8db2bce108858ee5584b6bec7) `inspect_osd_snaps` читает три типа привязок в локальных и размещённых координатах. `compare_osd_placement` отдельно сравнивает байты и положение привязок. [Вход на 701 байт и результаты](contracts/osd-exchange/README.md#точки-отрезки-и-дуги-snap) сверены с локальными объектами MachineCore 19.11.0 и 20.4.1. При чтении обе версии меняют знак нормалей.
+
 ## MM-10 · Сменное оборудование
 
 По [предложению Андрея](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7710101899) [берём чтение ветви и привязок](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7710151932) на примере SINO SVB1160 с CNC320R. Андрей взял независимую проверку XML и сравнение точек в CAM 20. Сценарий снятия модуля и выбора между одноимёнными выходами предложен Доту. Ждём его подтверждения.
