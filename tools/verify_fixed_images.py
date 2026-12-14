@@ -15,9 +15,10 @@ from verify_milling_worker import check_image, check_template, split_pose
 
 def check_xml(machine, children, direct):
     """Check added nodes in order, then check the remaining tree on an in-memory copy."""
-    for axis in ("X", "Z"):
+    for axis in ("X", "Y", "Z"):
         parent, = machine.findall(f"Schema//SCType[@ID='Axis{axis}'][@Type='TMachineAxis']")
-        fixed = parent.findall("SCType[@Type='TMachineAxis']")
+        fixed = [node for node in parent.findall("SCType[@Type='TMachineAxis']")
+                 if not (axis == "Y" and node.get("ID") == "AxisX")]
         if [child.get("ID") for child in fixed] != [name for name in children if name.startswith(axis)]:
             raise ValueError(f"Unexpected child ID or order under {axis}")
         for child in fixed:
@@ -49,7 +50,7 @@ def check_draft(root, report, children, direct, sources, matrices, points):
     error, images = 0, {}
     for key in sorted(targets):
         saved = (folder / f"Images/{key}.osd").read_bytes()
-        source = "Shared" if key.startswith("XPart") else key
+        source = key if key in sources else "Shared"
         if not check_image(saved, split_pose(sources[source])[0], matrices[key]):
             raise ValueError("Missing OSD matrix")
         delta, _ = compare_points(saved, chains[key[0]], key[0], points[source], matrices[key])

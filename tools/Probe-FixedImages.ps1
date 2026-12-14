@@ -1,5 +1,5 @@
 #requires -Version 7.0
-# Run only from verify_fixed_images.py in a fresh pwsh process for each generated case.
+# Run only from the fixed-image verification scripts, in a fresh pwsh process for each generated case.
 param(
     [Parameter(Mandatory)] [string] $MachineMaker,
     [Parameter(Mandatory)] [string] $CamExe,
@@ -7,7 +7,8 @@ param(
     [Parameter(Mandatory)] [string] $CaseRoot,
     [ValidateSet('none','X','Z','XZ')] [string] $Variant = 'XZ',
     [ValidateSet('AB','BA','12','21')] [string] $SiblingOrder,
-    [switch] $WithoutX
+    [switch] $WithoutX,
+    [switch] $OccurrencePlan
 )
 $ErrorActionPreference = 'Stop'
 & "$PSScriptRoot/Probe-Template.ps1" -MachineMaker $MachineMaker -CamExe $CamExe | Out-Null
@@ -61,18 +62,33 @@ $ext=[Assets.Scripts.Model.MachineScheme.SCTypeExtensions]
 
 $plan=Get-Content -LiteralPath "$CaseRoot/cases.json" -Raw | ConvertFrom-Json -AsHashtable
 $nodes=@{}
-foreach($axis in 'X','Z'){
-    $parent=$machine.Nodes | Where-Object { $_.AxisParameters.Address -eq $axis }
-    if (!$WithoutX -or $axis -ne "X") { $nodes[$axis]=$parent }
-    if ($SiblingOrder) {
-        if ($axis -eq 'X') {
-            foreach ($suffix in $SiblingOrder.ToCharArray()) {
-                $part = 'XPart' + $suffix
-                $nodes[$part]=$machine.AddNode($part,$parent,[Assets.Scripts.Model.MachineNode+ConnectionType]::Fixed)
-            }
+if ($OccurrencePlan) {
+    if ($SiblingOrder -or $WithoutX) {throw 'conflicting case options'}
+    foreach ($key in $plan.Keys) {
+        if ($key -cnotmatch '^[XYZ](Part[A-F0-9]{16})?\z' -or
+            $plan[$key].source -cnotin 'Slide','Head') {throw 'unexpected fixture key'}
+        $axis=$key.Substring(0,1)
+        $parent=$machine.Nodes | Where-Object { $_.AxisParameters.Address -eq $axis }
+        if ($key.Length -eq 1) {
+            $nodes[$key]=$parent
+        } else {
+            $nodes[$key]=$machine.AddNode($key,$parent,[Assets.Scripts.Model.MachineNode+ConnectionType]::Fixed)
         }
-    } elseif ($Variant.Contains($axis)){
-        $nodes[$axis+'Aux']=$machine.AddNode($axis+'Aux',$parent,[Assets.Scripts.Model.MachineNode+ConnectionType]::Fixed)
+    }
+} else {
+    foreach($axis in 'X','Z'){
+        $parent=$machine.Nodes | Where-Object { $_.AxisParameters.Address -eq $axis }
+        if (!$WithoutX -or $axis -ne "X") { $nodes[$axis]=$parent }
+        if ($SiblingOrder) {
+            if ($axis -eq 'X') {
+                foreach ($suffix in $SiblingOrder.ToCharArray()) {
+                    $part = 'XPart' + $suffix
+                    $nodes[$part]=$machine.AddNode($part,$parent,[Assets.Scripts.Model.MachineNode+ConnectionType]::Fixed)
+                }
+            }
+        } elseif ($Variant.Contains($axis)){
+            $nodes[$axis+'Aux']=$machine.AddNode($axis+'Aux',$parent,[Assets.Scripts.Model.MachineNode+ConnectionType]::Fixed)
+        }
     }
 }
 
@@ -112,7 +128,7 @@ function Invoke-FixedImageRoundTrip($machine, $nodes, $previous) {
             if ($node.VisualModel.FileName -ne $source) {throw 'previous path'}
             $requested=[Assets.Scripts.Model.OSD.OSDReader]::GetMatrixFromOSD($source)
         } else {
-            $inputKey=if ($key.StartsWith('XPart')) {'Shared'} else {$key}
+            $inputKey=if ($OccurrencePlan) {$plan[$key].source} elseif ($key.StartsWith('XPart')) {'Shared'} else {$key}
             $source=Join-Path $CaseRoot "$inputKey.osd"
             if((Get-FileHash -LiteralPath $source).Hash -ne $plan[$key].sha256){throw 'sha'}
             $requested=[MachineCore.Mathematics.Matrix4x4D]::Identity
@@ -142,7 +158,7 @@ function Invoke-FixedImageRoundTrip($machine, $nodes, $previous) {
         if($parent.Name -ne $original.GetIncomingConnectionPlace($true).Connection.Parent.Owner.Name -or
            $node.AxisParameters.Address -ne $original.AxisParameters.Address -or
            $node.GetIncomingConnectionType() -ne $original.GetIncomingConnectionType()){throw 'connection'}
-        $key=if($node.Name -in 'XAux','ZAux' -or $node.Name -like 'XPart?'){$node.Name}else{$node.AxisParameters.Address}
+        $key=if($nodes.ContainsKey($node.Name)){$node.Name}else{$node.AxisParameters.Address}
         if(!$key -or !$nodes.ContainsKey($key)){
             if($node.VisualModel.FileName){throw 'extra image'}
             continue
@@ -166,7 +182,7 @@ function Invoke-FixedImageRoundTrip($machine, $nodes, $previous) {
 
 # The second writer restores each visual pose from the first output before assigning a new path.
 $first=Invoke-FixedImageRoundTrip $machine $nodes $null
-if (!$SiblingOrder) {
+if (!$SiblingOrder -and !$OccurrencePlan) {
     $first.report | ConvertTo-Json -Compress
     return
 }
