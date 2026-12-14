@@ -12,10 +12,12 @@ param(
     [switch] $ReadTransferred,
     [switch] $ReferencePlan,
     [switch] $CollisionPairProbe,
+    [switch] $FacetImages,
     [ValidateSet('Control','Fresh','Fields','Reference','Full','Selective','FullMarked','SelectiveMarked','SelectiveEditor')]
     [string] $CardCase
 )
 $ErrorActionPreference = 'Stop'
+if ($FacetImages -and !$CollisionPairProbe) {throw 'expected isolated collision probe'}
 if ($CardCase -and (!$OccurrencePlan -or $ReadTransferred)) {throw 'expected isolated card case'}
 if ($ReferencePlan -and $CardCase -ne 'Selective') {throw 'expected a synthetic reference case'}
 if ($CardCase -eq 'SelectiveEditor') {

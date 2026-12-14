@@ -1,6 +1,6 @@
 #requires -Version 7.0
 # Run only through Probe-FixedImages.ps1 -CollisionPairProbe in a fresh pwsh process.
-# Build a new geometry-free template. No customer schemes, CAM or simulation.
+# Only a new template and, optionally, three pinned synthetic tetrahedra.
 $folder=Join-Path $CaseRoot ('pair-'+[guid]::NewGuid().ToString('N'))
 if (Test-Path -LiteralPath $folder) {throw 'occupied'}
 [void][IO.Directory]::CreateDirectory((Join-Path $folder 'Images'))
@@ -13,7 +13,7 @@ $info=[Assets.Scripts.Serialization.MachineScheme.MachineSchemeData.MachineColle
 $z=@($machine.Nodes | Where-Object { $_.AxisParameters.Address -ceq 'Z' })
 $x=@($machine.Nodes | Where-Object { $_.AxisParameters.Address -ceq 'X' })
 if ($x.Count -ne 1 -or $z.Count -ne 1) {throw 'axes'}
-[void]$machine.AddNode('ProbeChild',$z[0],[Assets.Scripts.Model.MachineNode+ConnectionType]::Fixed)
+$child=$machine.AddNode('ProbeChild',$z[0],[Assets.Scripts.Model.MachineNode+ConnectionType]::Fixed)
 $assembly.Mechanisms.Add($machine)
 $save.Start()
 $save.SetMechanisms($assembly.Mechanisms)
@@ -28,6 +28,26 @@ $schema=$ext::GetChildByType($collection,'Schema')
 if (!$schema) {$schema=$ext::GetChildById($collection,'Schema')}
 $ext::MakeObjectByType($schema,$collection.XMLObjectType)
 $schema.Parent=$collection
+if ($FacetImages) {
+    $nodes=@{Z=$z[0]; X=$x[0]; ProbeChild=$child}
+    $pins=@{
+        Z='92c7ab300c666c375aaea8ca1ab8596c976e9207ddd60fd1b3c35fbbdc063e7b'
+        X='92bbdafc78e5e0d601507ea8b2fbb4eccb1bc42bc424b48b205e08027df1de67'
+        ProbeChild='ba927de8dbc1a5304f53f160569da106b0f8ee70a1462c735e704393fd4aaa28'
+    }
+    foreach ($key in $pins.Keys) {
+        $bytes=[IO.File]::ReadAllBytes((Join-Path $CaseRoot "$key.osd"))
+        if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)) -ne $pins[$key]) {
+            throw 'unexpected synthetic input'
+        }
+        $image=Join-Path $folder "Images/$key.osd"
+        $stream=[IO.File]::Open($image,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
+        try {$stream.Write($bytes,0,$bytes.Length)} finally {$stream.Dispose()}
+        $matrix=[Assets.Scripts.Model.OSD.OSDReader]::GetMatrixFromOSD($image)
+        $nodes[$key].VisualModel.FileName=$image
+        $nodes[$key].VisualModel.Location.SetMatrixD([ref]$matrix)
+    }
+}
 [void]$data::SaveMillingMachine($schema,$machine)
 $assembly.AddIgnoreCollision($z[0],$x[0],$false,$false)
 $info::SaveCollisionsNodeList($collection)
@@ -59,5 +79,13 @@ if (!$back[0].Nodes.Contains($pair.FirstNode) -or !$back[0].Nodes.Contains($pair
 $children=@($back[0].Nodes | Where-Object Name -ceq 'ProbeChild')
 if ($children.Count -ne 1 -or ![object]::ReferenceEquals(
     $children[0].GetIncomingConnectionPlace($true).Connection.Parent.Owner,$pair.FirstNode)) {throw 'child parent'}
+if ($FacetImages) {
+    $restored=@{Z=$pair.FirstNode; X=$pair.SecondNode; ProbeChild=$children[0]}
+    foreach ($key in $restored.Keys) {
+        $image=Join-Path $folder "Images/$key.osd"
+        if ($restored[$key].VisualModel.FileName -ne $image -or
+            (Get-FileHash -LiteralPath $image).Hash -ne $pins[$key]) {throw 'restored image mismatch'}
+    }
+}
 [pscustomobject]@{nodes=$back[0].Nodes.Count; pairsBeforeExplicitLoad=$prior; pairs=$items.Count
     first=$pairs[0].Node1.NodeID; second=$pairs[0].Node2.NodeID; withChildren=$false; simulated=$false} | ConvertTo-Json -Compress
