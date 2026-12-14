@@ -16,17 +16,16 @@ from verify_milling_worker import check_image, split_pose
 from verify_step_pair import export
 
 
-def check_points(source, saved, chain, matrix, index):
+def check_points(source, saved, chain, matrix, corner):
     if not check_image(saved, split_pose(source)[0], matrix):
         raise ValueError("Missing output Matrix")
     # Vertices of this checked fixture are already in the assembly frame.
     expected = [(x-5, 6-z, 9+y) for x, y, z in saved_points(source, [])]
     actual = saved_points(saved, chain)
     delta = [abs(a-b) for p, q in zip(expected, actual, strict=True) for a, b in zip(p, q, strict=True)]
-    corner = ((6, -27, 31), (-19, -38, 18))[index]
     if not all(d <= TOLERANCE for d in delta) or corner not in expected:
         raise ValueError("Unexpected Base coordinates")
-    return len(delta), max(delta)
+    return actual, max(delta)
 
 
 def run_case(send, root, manifest, confirmed, nodes, raw, targets):
@@ -75,9 +74,22 @@ def run_case(send, root, manifest, confirmed, nodes, raw, targets):
         if row != expected:
             raise ValueError(f"Incorrect plan {row}")
     draft = call("create_milling_draft", poses=poses, **options)
+    xml, chains = check_draft_tree(root, draft, routes)
+    count, delta = 0, 0
+    corners = ((6, -27, 31), (-19, -38, 18))
+    for a, r, p, corner in zip(assignments, routes, local, corners, strict=True):
+        saved = (xml.parent / r["image"]).read_bytes()
+        points, error = check_points(raw[a["model"]], saved, chains[a["target"]], p["matrixRowMajor"], corner)
+        count += 3 * len(points)
+        delta = max(delta, error)
+    print(f"{targets}: {count} coordinates, max error {delta:.3g} mm, images {[r['image'] for r in routes]}")
+    return xml
+
+
+def check_draft_tree(root, draft, routes):
     xml = Path(draft["xml"]).resolve(strict=True)
     if (xml.parent.parent.parent != root or xml.stem != draft["id"] or not draft["readBack"]
-            or draft["imageCount"] != 2 or any(draft[k] for k in ("camVerified", "motionChecked", "chChecked"))):
+            or draft["imageCount"] != len(routes) or any(draft[k] for k in ("camVerified", "motionChecked", "chChecked"))):
         raise ValueError("Unexpected draft")
     machine, = ET.parse(xml).getroot().findall("SCType[@Type='AbstractMachine']")
     if machine.get("ID") != xml.stem or machine.find("GUID").get("DefaultValue") != draft["guid"]:
@@ -89,14 +101,7 @@ def run_case(send, root, manifest, confirmed, nodes, raw, targets):
         raise ValueError("Unexpected static transformations")
     if set((xml.parent / "Images").iterdir()) != {xml.parent / r["image"] for r in routes}:
         raise ValueError("Image set")
-    count, delta = 0, 0
-    for i, (a, r, p) in enumerate(zip(assignments, routes, local, strict=True)):
-        saved = (xml.parent / r["image"]).read_bytes()
-        n, error = check_points(raw[a["model"]], saved, chains[a["target"]], p["matrixRowMajor"], i)
-        count += n
-        delta = max(delta, error)
-    print(f"{targets}: {count} coordinates, max error {delta:.3g} mm, images {[r['image'] for r in routes]}")
-    return xml
+    return xml, chains
 
 
 def verify(server, installation, cam_exe):

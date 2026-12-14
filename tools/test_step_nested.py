@@ -6,6 +6,7 @@ from verify_base_points import tetrahedron
 from verify_milling_worker import IDENTITY
 from verify_step_nested import POINTS, check_tree, controls, identify, parent_point, step_assembly, transform
 from verify_step_reorder import mismatch
+from verify_step_fixed_pin import CORNERS, compare_orders
 
 
 def sample(points):
@@ -53,6 +54,19 @@ class StepNestedTests(unittest.TestCase):
         self.assertEqual(wrong[0], (-129, -71, 58))
         with self.assertRaises(ValueError):
             identify(sample(wrong))
+
+    def test_base_points_survive_changed_fixed_ids(self):
+        cd, dc = {}, {}
+        for label, point in CORNERS.items():
+            x, y, z = controls(label)[0]
+            self.assertEqual((x-5, 6-z, y+9), point)
+            axis = "X" if label[0] == "C" else "Z"
+            cd[label] = axis + "PartOld" + label, [point]
+            dc[label] = axis + "PartNew" + label, [point]
+        self.assertEqual(compare_orders(cd, dict(reversed(dc.items()))), 0)
+        for wrong in (cd["CA"], dc["DA"], (dc["CA"][0], [CORNERS["CB"]]), (dc["CA"][0], [])):
+            with self.assertRaises(ValueError):
+                compare_orders(cd, dict(dc, CA=wrong))
 
     def test_repeated_labels_and_changed_order(self):
         parent = {"": None, "t": "", "u": "t", "v": "t", "i": "u", "j": "v",
