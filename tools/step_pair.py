@@ -6,7 +6,7 @@ POINTS = ((1, 2, 3), (6, 2, 3), (1, 9, 3), (1, 2, 14))
 FACES = ((0, 2, 1), (0, 1, 3), (0, 3, 2), (1, 2, 3))
 
 
-def step_assembly(unit="mm"):
+def step_assembly(unit="mm", *, nested=False):
     prefix = {"mm": ".MILLI.", "cm": ".CENTI.", "m": "$"}[unit]
     records = []
 
@@ -65,13 +65,25 @@ def step_assembly(unit="mm"):
     solid = add(f"FACETED_BREP('Wedge',{shell})")
     part = add(f"FACETED_BREP_SHAPE_REPRESENTATION('',({origin},{solid}),{ctx})")
     add(f"SHAPE_DEFINITION_REPRESENTATION({part_shape},{part})")
-    for label, placement in (("A", a), ("B", b)):
-        usage = add(f"NEXT_ASSEMBLY_USAGE_OCCURRENCE('{label}','{label}','',{group},{component},$)")
+
+    def occurrence(label, placement, parent, child, parent_rep, child_rep):
+        usage = add(f"NEXT_ASSEMBLY_USAGE_OCCURRENCE('{label}','{label}','',{parent},{child},$)")
         link = add(f"PRODUCT_DEFINITION_SHAPE('','',{usage})")
         transform = add(f"ITEM_DEFINED_TRANSFORMATION('','',{origin},{placement})")
-        relation = add(f"(REPRESENTATION_RELATIONSHIP('','',{part},{assembly}) "
+        relation = add(f"(REPRESENTATION_RELATIONSHIP('','',{child_rep},{parent_rep}) "
                        f"REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION({transform}) SHAPE_REPRESENTATION_RELATIONSHIP())")
         add(f"CONTEXT_DEPENDENT_SHAPE_REPRESENTATION({relation},{link})")
+
+    for label, placement in (("A", a), ("B", b)):
+        occurrence(label, placement, group, component, assembly, part)
+    if nested:
+        root, root_shape = product("Twin")
+        c = axis(point((100, -50, 25)))
+        d = axis(point((-80, 120, 15)), z=(0, -1, 0))
+        top = add(f"SHAPE_REPRESENTATION('',({origin},{c},{d}),{ctx})")
+        add(f"SHAPE_DEFINITION_REPRESENTATION({root_shape},{top})")
+        for label, placement in (("C", c), ("D", d)):
+            occurrence(label, placement, root, group, top, assembly)
     return ("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('MM09 synthetic pair'),'2;1');\n"
             "FILE_NAME('pair.step','2026-12-14T00:00:00',('MM09'),('MM09'),'MM09','MM09','');\n"
             "FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n"

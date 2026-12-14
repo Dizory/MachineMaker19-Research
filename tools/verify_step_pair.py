@@ -54,9 +54,10 @@ def geometry(data, index):
     return len(surface), len(lines), len(set(surface)), body
 
 
-def export_meshes(installation, root, unit):
+def export_meshes(installation, root, unit, *, nested=False):
     source = root / "pair.step"
-    generated = step_assembly(unit)
+    generated = step_assembly(unit, nested=nested)
+    count = 4 if nested else 2
     with source.open("xb") as f:
         f.write(generated)
     tool = Path(__file__).with_name("audit_assembly.py").resolve()
@@ -70,13 +71,14 @@ def export_meshes(installation, root, unit):
     if not manifest.is_relative_to(root) or source.read_bytes() != generated:
         raise ValueError("Unexpected export path or changed input")
     doc = json.loads(manifest.read_bytes())
-    if (doc["units"] != "unknown" or report["errors"] or doc["diagnostics"] or len(doc["models"]) != 2
+    if (doc["units"] != "unknown" or report["errors"] or doc["diagnostics"]
             or any(n.get("metadata") for n in report["nodes"])):
         raise ValueError("Unexpected units, metadata or export status")
     meshes = [n for n in doc["nodes"] if n["model"] is not None]
     models = {m["path"]: m for m in doc["models"]}
-    if len(meshes) != 2 or {n["model"] for n in meshes} != set(models):
-        raise ValueError("Expected two independent OSD references")
+    if (len(meshes) != count or len(doc["models"]) != count or len(models) != count
+            or {n["model"] for n in meshes} != set(models)):
+        raise ValueError(f"Expected {count} independent OSD references, got {len(meshes)} uses of {len(models)} files")
     results = []
     for node in meshes:
         model = models[node["model"]]
