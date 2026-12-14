@@ -4,48 +4,29 @@ import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
-from verify_reference_recheck import (TEMPLATE, TOLERANCE, UNSUPPORTED, XML, ZERO, axis_y,
-                                      compare_axis_y, pinned_axis_y, shift, verify)
+from verify_reference_recheck import (TEMPLATE, TOLERANCE, UNSUPPORTED, XML, ZERO, axis_y, compare_axis_y,
+                                      operation, pinned_axis_y, shift, synthetic, verify)
+from verify_reference_recheck_mcp import UNCHECKED, check_report
 
 
 def points(center=ZERO, face=ZERO):
     return dict(units="mm", frame="assembly-zero", spindleFace=list(face), tableCenter=list(center))
 
 
-def operation(matrix, key="T1", kind="TTranslateX", value="1"):
-    return ET.SubElement(matrix, "SCType", ID=key, Type=kind, DefaultValue=value)
-
-
-def synthetic():
-    root = ET.Element("SCCollection")
-    machine = ET.SubElement(root, "SCType", Type="AbstractMachine")
-    schema = ET.SubElement(machine, "Schema")
-    meta = ET.SubElement(schema, "SCType", ID="MechanismParameters")
-    ET.SubElement(meta, "SCType", ID="GenericMachine_Template", DefaultValue=TEMPLATE)
-    states = ET.SubElement(machine, "MachineStateParameters")
-
-    def axis(parent, letter, sign):
-        key = "Axis" + letter
-        node = ET.SubElement(parent, "SCType", ID=key, Type="TMachineAxis")
-        ET.SubElement(node, "AxisType", DefaultValue="Linear")
-        ET.SubElement(node, "ParameterName", DefaultValue=key + "Pos")
-        direction = ET.SubElement(node, "Direction")
-        for a in "XYZ":
-            ET.SubElement(direction, a, DefaultValue=sign if a == letter else "0")
-        state = ET.SubElement(states, "SCType", Type="TMachineStateParameter", ID=key + "Pos")
-        ET.SubElement(state, "Address", DefaultValue=letter)
-        return node
-
-    y = axis(schema, "Y", "-1")
-    x = axis(y, "X", "-1")
-    z = axis(schema, "Z", "1")
-    wrapper = ET.SubElement(x, "SCType", ID="WorkpieceWorkpieceWrapper", Type="TMachineNode")
-    work = ET.SubElement(wrapper, "SCType", ID="Workpiece", Type="TWorkpieceHolderNode")
-    tool = ET.SubElement(z, "SCType", ID="Tool", Type="TToolHolderNode")
-    return root, (schema, y, x, z, wrapper, work, tool)
-
-
 class ReferenceRecheckTests(unittest.TestCase):
+    def test_stdio_rejects_misleading_results(self):
+        digest = "a" * 64
+        expected = compare_axis_y(points(), [0, -0.5, 0])
+        report = dict(expected, **dict.fromkeys(UNCHECKED, False), schema="mm.milling-reference/1",
+                      xmlSha256=digest, template=TEMPLATE)
+        check_report(report, expected, digest)
+        for change in (dict(matches=True), dict(componentMatches=[True, False]),
+                       dict(componentMatches=[True, 0, True]), dict(actual=[False, -0.5, 0]),
+                       dict(delta=[0, 0.5, 0]), dict(integrityChecked=True), dict(motionChecked=True),
+                       dict(xmlSha256="b" * 64), dict(toleranceMm=1e-7), dict(units="inch")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_report(dict(report, **change), expected, digest)
+
     def test_published_and_numeric_cases(self):
         cases = verify()
         self.assertTrue(cases["reference-mcp20"]["matches"])
@@ -59,6 +40,17 @@ class ReferenceRecheckTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unexpected reference fixture"):
                 pinned_axis_y(b"not the sample")
         self.assertEqual(pinned_axis_y(XML.read_bytes()), (-160.123456789, 125.125, -449.11111111112))
+
+    def test_nonzero_boundary_before_rounding(self):
+        # anzory, https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7698832236
+        report = verify()["nonzero-boundary"]
+        dx, dy, dz = report["delta"]
+        self.assertLess(dx, TOLERANCE)
+        self.assertLess(dy, -TOLERANCE)
+        self.assertEqual(dz, 0)
+        self.assertEqual(round(dy, 8), -TOLERANCE)
+        self.assertEqual(report["componentMatches"], [True, False, True])
+        self.assertFalse(report["matches"])
 
     def test_signed_limits_and_independent_components(self):
         for sign in (-1, 1):
@@ -107,7 +99,8 @@ class ReferenceRecheckTests(unittest.TestCase):
                     axis_y(root)
 
     def test_duplicate_nodes_matrices_and_operations(self):
-        for key in ("AxisY", "AxisX", "AxisZ", "Workpiece", "Tool", "WorkpieceWorkpieceWrapper"):
+        for key in ("AxisY", "AxisX", "AxisZ", "Workpiece", "Tool", "WorkpieceWorkpieceWrapper",
+                    "MechanismParameters", "GenericMachine_Template"):
             root, (_, _, x, *_) = synthetic()
             ET.SubElement(x, "SCType", ID=key)
             with self.assertRaisesRegex(ValueError, UNSUPPORTED):

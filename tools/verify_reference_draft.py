@@ -15,6 +15,7 @@ from verify_milling_worker import check_image, split_pose
 from verify_nested_layout import EMPTY, POINTS, prepare
 from verify_reference_layout import localize, transform, verify_case
 from verify_reference_points import ZERO, add, sub, translation
+from verify_reference_recheck_mcp import check_draft
 
 WRITE = "create_milling_draft"
 
@@ -170,6 +171,7 @@ def verify(server, installation, cam):
                     call(WRITE, dict(request, poses=wrong), "REFERENCE_CONFLICT")
                 draft = call(WRITE, request)
                 verify_output(root, draft, sample, report["assignments"], raw, assembly, bmp)
+                check_draft(call, Path(draft["xml"]), sample)
         if originals != {p: p.read_bytes() for p in manifest.parent.rglob("*") if p.is_file()}:
             raise ValueError("Input changed")
 

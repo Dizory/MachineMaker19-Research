@@ -34,6 +34,14 @@
       "actual": [0,0,0],
       "delta": [0,0.00001,0],
       "componentMatches": [true,false,true]
+    },
+    {
+      "id": "nonzero-boundary",
+      "referencePoints": {"frame":"assembly-zero","units":"mm","spindleFace":[125,-40,525],"tableCenter":[225,-140,525]},
+      "expected": [100,-100,0],
+      "actual": [100.00000001,-100.00000001000001,0],
+      "delta": [9.999993721976352e-9,-1.0000007932831068e-8,0],
+      "componentMatches": [true,false,true]
     }
   ]
 }

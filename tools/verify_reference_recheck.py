@@ -58,8 +58,6 @@ def axis_y(root):
     require(root.tag == "SCCollection")
     machine = one(root, "SCType[@Type='AbstractMachine']")
     schema = one(machine, "Schema")
-    marker = one(schema, "SCType[@ID='MechanismParameters']/SCType[@ID='GenericMachine_Template']")
-    require(marker.get("DefaultValue") == TEMPLATE)
     states = one(machine, "MachineStateParameters")
     require(len(states.findall("SCType")) == 3)
 
@@ -81,6 +79,9 @@ def axis_y(root):
         require(tuple(number(one(d, a).get("DefaultValue")) for a in "XYZ") == direction)
         return node
 
+    parameters = child(schema, "MechanismParameters", "String")
+    marker = child(parameters, "GenericMachine_Template", "String")
+    require(marker.get("DefaultValue") == TEMPLATE)
     y = axis(schema, "Y", (0, -1, 0))
     x = axis(y, "X", (-1, 0, 0))
     z = axis(schema, "Z", (0, 0, 1))
@@ -108,6 +109,39 @@ def compare_axis_y(ref, actual):
                 toleranceMm=TOLERANCE, componentMatches=matches, matches=all(matches))
 
 
+def operation(matrix, key="T1", kind="TTranslateX", value="1"):
+    return ET.SubElement(matrix, "SCType", ID=key, Type=kind, DefaultValue=value)
+
+
+def synthetic():
+    root = ET.Element("SCCollection")
+    machine = ET.SubElement(root, "SCType", Type="AbstractMachine")
+    schema = ET.SubElement(machine, "Schema")
+    meta = ET.SubElement(schema, "SCType", ID="MechanismParameters", Type="String")
+    ET.SubElement(meta, "SCType", ID="GenericMachine_Template", Type="String", DefaultValue=TEMPLATE)
+    states = ET.SubElement(machine, "MachineStateParameters")
+
+    def axis(parent, letter, sign):
+        key = "Axis" + letter
+        node = ET.SubElement(parent, "SCType", ID=key, Type="TMachineAxis")
+        ET.SubElement(node, "AxisType", DefaultValue="Linear")
+        ET.SubElement(node, "ParameterName", DefaultValue=key + "Pos")
+        direction = ET.SubElement(node, "Direction")
+        for a in "XYZ":
+            ET.SubElement(direction, a, DefaultValue=sign if a == letter else "0")
+        state = ET.SubElement(states, "SCType", Type="TMachineStateParameter", ID=key + "Pos")
+        ET.SubElement(state, "Address", DefaultValue=letter)
+        return node
+
+    y = axis(schema, "Y", "-1")
+    x = axis(y, "X", "-1")
+    z = axis(schema, "Z", "1")
+    wrapper = ET.SubElement(x, "SCType", ID="WorkpieceWorkpieceWrapper", Type="TMachineNode")
+    work = ET.SubElement(wrapper, "SCType", ID="Workpiece", Type="TWorkpieceHolderNode")
+    tool = ET.SubElement(z, "SCType", ID="Tool", Type="TToolHolderNode")
+    return root, (schema, y, x, z, wrapper, work, tool)
+
+
 def pinned_axis_y(raw):
     if sha256(raw).hexdigest() != DIGEST:
         raise ValueError("Unexpected reference fixture")
@@ -118,17 +152,18 @@ def verify():
     data = json.loads((EXAMPLE / "reference-recheck.json").read_text(encoding="utf-8"))
     require(data["template"] == TEMPLATE and data["toleranceMm"] == TOLERANCE and data["xmlSha256"] == DIGEST)
     reports = {}
-    ids = ["reference-mcp20", "rounded", "boundary", "lost-offset"]
+    ids = ["reference-mcp20", "rounded", "boundary", "lost-offset", "nonzero-boundary"]
     require([case["id"] for case in data["cases"]] == ids)
     for case in data["cases"]:
         key = case["id"]
         actual = pinned_axis_y(XML.read_bytes()) if key == ids[0] else case["actual"]
         result = compare_axis_y(case["referencePoints"], actual)
-        # Decimal deltas in the fixture are display values. Decide on unrounded binary64.
+        # Only the rounded editor example gives decimal display deltas. All other cases are exact binary64.
+        display_error = 3e-14 if key == "rounded" else 0
         if (result["expected"] != case["expected"] or result["actual"] != case["actual"]
                 or result["componentMatches"] != case["componentMatches"]
                 or result["matches"] != all(case["componentMatches"])
-                or any(abs(a-b) > 3e-14 for a, b in zip(result["delta"], case["delta"], strict=True))):
+                or any(abs(a-b) > display_error for a, b in zip(result["delta"], case["delta"], strict=True))):
             raise ValueError(key)
         reports[key] = result
     return reports
