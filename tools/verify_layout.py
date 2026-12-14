@@ -1,6 +1,7 @@
 """Verify MM-09 layout previews, rejection codes and recovery over one MCP session."""
 import argparse
 from copy import deepcopy
+from decimal import Decimal
 from hashlib import sha256
 from itertools import permutations
 import json
@@ -145,7 +146,43 @@ def check_placements(send, manifest, layout):
         path.write_text(json.dumps(doc), encoding="utf-8")
         check(poses, "POSE_UNITS", path)
     check(poses)
-    print("MM-09 placements passed: three poses, 13 rejections and recovery")
+    check_repeated_pose(send, layout)
+    print("MM-09 placements passed: three poses, 13 rejections, recovery and two local points")
+
+
+def check_repeated_pose(send, layout):
+    """Cross-check Research #1 comment 7691050164 using one bracket in two frames."""
+    doc = load(EXAMPLE.parent / "example.mm.json")
+    doc["units"] = "mm"
+    right = dict(nodeId="/Items/1", target="Y")
+    left = dict(nodeId="/Items/0", target="X")
+    plan = dict(nodes=layout["nodes"], bindings=[right, left])
+    x = [0.6, -0.8, 0, 1.25, 0.8, 0.6, 0, 2, 0, 0, 1, 3, 0, 0, 0, 1]
+    y = [1, 0, 0, -2.5, 0, 0, -1, 4, 0, 1, 0, 6, 0, 0, 0, 1]
+    poses = dict(units="mm", placements=[
+        dict(nodeId=right["nodeId"], matrixRowMajor=y),
+        dict(nodeId=left["nodeId"], matrixRowMajor=x)])
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "brackets.mm.json"
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        args = dict(path=str(path), layout=plan, poses=poses)
+        result = send("tools/call", dict(name="preview_machine_placements", arguments=args))
+        if result.get("isError"):
+            raise ValueError(result["content"][0]["text"][:150])
+        report = json.loads(result["content"][0]["text"])
+        if list(path.parent.iterdir()) != [path]:
+            raise ValueError("Unexpected output beside the input manifest")
+    rows = [dict(**left, model="images/bracket.osd", matrixRowMajor=x),
+            dict(**right, model="images/bracket.osd", matrixRowMajor=y)]
+    compare(dict(schema="mm.placement-preview/1", units="mm", nodes=plan["nodes"],
+                 assignments=rows, diagnostics=doc["diagnostics"], geometryChecked=False,
+                 kinematicsChecked=False), report)
+    for row, expected in zip(report["assignments"], [(0.25, 4, 6, 1), (-1.5, 1, 8, 1)], strict=True):
+        m = [Decimal(str(value)) for value in row["matrixRowMajor"]]
+        point = tuple(sum(a * b for a, b in zip(m[i:i + 4], (1, 2, 3, 1), strict=True))
+                      for i in range(0, 16, 4))
+        if point != expected:
+            raise ValueError(f"Unexpected transformed point for {row['target']}: {point}")
 
 
 def check_export(send, installation, layout):
