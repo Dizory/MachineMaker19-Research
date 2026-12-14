@@ -1,6 +1,7 @@
-"""Verify translation rebasing of four synthetic Swiss OSD parts over MCP stdio."""
+"""Verify pose rebasing of four synthetic Swiss OSD parts over MCP stdio."""
 
 import argparse
+from itertools import product
 import json
 import math
 import os
@@ -21,6 +22,7 @@ from verify_swiss_osd_package import ASSEMBLY_TO_X1, call, check_vector, require
 TRANSLATIONS = ((2.5, -7.25, 3.125), (-5.25, 1.5, 9.75),
                 (-4.375, 3.5, 12.25), (7.5, -8.125, 4))
 QUARTER_TURN_Z = [0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+QUARTER_TURN_X = [1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1]
 PARENTS = {"rotating": "AxisB", "fixed": "AxisX1"}
 DESIGN = 12.5
 ANGLES = (DESIGN, 45.25)
@@ -70,6 +72,38 @@ def place(matrix, vector, direction=False):
                  + (0 if direction else matrix[i + 3]) for i in (0, 4, 8))
 
 
+def reorient_body(body, pose):
+    """Transform positions and directions in the synthetic drawing and Snap records."""
+    for opcode, raw in records(body):
+        if opcode in (2, 3):
+            xyz = struct.Struct("<3f")
+            positions = (0,) if opcode == 3 else ()
+            direction = 0 if opcode == 2 else None
+        elif opcode in SNAP_FIELDS:
+            xyz = struct.Struct("<3d")
+            positions = tuple(field for _, field in SNAP_FIELDS[opcode])
+            direction = NORMAL_FIELDS[opcode]
+        else:
+            yield raw
+            continue
+        rewritten = bytearray(raw)
+        stride = xyz.size // 3
+        for field in positions:
+            offset = 1 + field * stride
+            point = place(pose, xyz.unpack_from(raw, offset))
+            xyz.pack_into(rewritten, offset, *(value or 0.0 for value in point))
+        if direction is not None:
+            offset = 1 + direction * stride
+            normal = place(pose, xyz.unpack_from(raw, offset), direction=True)
+            xyz.pack_into(rewritten, offset, *(value or 0.0 for value in normal))
+        yield bytes(rewritten)
+
+
+def enclosing_box(points):
+    axes = list(zip(*points, strict=True))
+    return tuple(bound(axis) or 0.0 for bound in (min, max) for axis in axes)
+
+
 def axis_b(initial):
     angle = math.radians(initial - DESIGN)
     c, s = math.cos(angle), math.sin(angle)
@@ -105,7 +139,7 @@ def check_geometry(source_body, image_body, image_pose, preview, label):
     require(next(snaps, None) is None, label + " unexpected Snap entry")
 
 
-def check_image(row, path, branch, parts, nodes, previews, quarter_turn=False):
+def check_image(row, path, branch, parts, nodes, previews, bases, orientations):
     selected = [index for index, value in enumerate(BRANCHES) if value == branch]
     first = selected[0]
     parent = PARENTS[branch]
@@ -116,25 +150,41 @@ def check_image(row, path, branch, parts, nodes, previews, quarter_turn=False):
     without_pose, matrix, _ = split_pose(raw)
     check_matrix(row["localMatrixRowMajor"], matrix, f"{parent} receipt Matrix")
 
-    expected_bodies, shifted_bounds, group_translations = [], [], []
+    expected_bodies, shifted_bounds, group_poses = [], [], []
+    first_inverse = [bases[first][4 * c + r] for r in range(4) for c in range(4)]
     for index, source in zip(selected, row["sources"], strict=True):
         original, body, bounds = parts[index]
         delta = tuple(t - a for t, a in zip(TRANSLATIONS[index], TRANSLATIONS[first], strict=True))
-        if quarter_turn:
-            # R transpose maps the assembly displacement into the +90 degree Z frame.
-            x, y, z = delta
-            delta = (y, -x, z)
+        delta = place(first_inverse, delta, direction=True)
+        rotation = multiply(first_inverse, bases[index]) if orientations else IDENTITY
+        pose = translation_matrix(delta, rotation)
         expected = dict(nodeId=nodes[index]["id"], sourceModel=nodes[index]["model"],
                         sourceOsdSha256=digest(original), status="ok", snapCount=3)
         compare(expected, {key: source[key] for key in expected})
         require(tuple(source["translationToGroupMm"]) == delta, f"{parent}: wrong translation for {index}")
-        group_translations.append(delta)
-        shifted_bounds.append(add(bounds, delta * 2))
-        expected_bodies.append(b"".join(shift_body(body, delta)))
+        group_poses.append(pose)
+        if orientations:
+            expected_rotation = [rotation[4 * r + c] for r in range(3) for c in range(3)]
+            actual_rotation = source["rotationToGroupRowMajor"]
+            require(isinstance(actual_rotation, list) and len(actual_rotation) == 9
+                    and all(type(value) in (float, int) for value in actual_rotation)
+                    and actual_rotation == expected_rotation, f"{parent}: wrong rotation for {index}")
+            corners = product(*(bounds[axis::3] for axis in range(3)))
+            shifted_bounds.append(enclosing_box(place(pose, corner) for corner in corners))
+            expected_bodies.append(b"".join(reorient_body(body, pose)))
+        else:
+            shifted_bounds.append(add(bounds, delta * 2))
+            expected_bodies.append(b"".join(shift_body(body, delta)))
 
     union = tuple((min if axis < 3 else max)(bounds[axis] for bounds in shifted_bounds) for axis in range(6))
     prefix = parts[first][0][:HEADER_SIZE] + box(union)
-    require(without_pose == prefix + b"".join(expected_bodies), f"{parent}: wrong header, Box or body bytes")
+    actual = without_pose
+    if orientations:
+        actual_bounds = struct.unpack_from("<6d", actual, HEADER_SIZE + 1)
+        normalized_box = bytearray(actual[:len(prefix)])
+        struct.pack_into("<6d", normalized_box, HEADER_SIZE + 1, *(value or 0.0 for value in actual_bounds))
+        actual = bytes(normalized_box) + b"".join(reorient_body(actual[len(prefix):], IDENTITY))
+    require(actual == prefix + b"".join(expected_bodies), f"{parent}: wrong header, Box or body bytes")
     snap_bytes = b"".join(raw for opcode, raw in records(without_pose[len(prefix):]) if opcode in SNAP_FIELDS)
     compare(dict(points=2, lines=2, arcs=2, rawSha256=digest(snap_bytes)), row["snaps"])
 
@@ -142,24 +192,28 @@ def check_image(row, path, branch, parts, nodes, previews, quarter_turn=False):
         group_pose = multiply(axis_b(angle), matrix) if branch == "rotating" else matrix
         label = f"{parent} angle={angle}"
         offset = len(prefix)
-        for index, delta in zip(selected, group_translations, strict=True):
+        for index, pose in zip(selected, group_poses, strict=True):
             source_body = parts[index][1]
             end = offset + len(source_body)
             preview = placements[nodes[index]["id"]]
-            check_matrix(multiply(group_pose, translation_matrix(delta)), preview["matrixRowMajor"],
+            check_matrix(multiply(group_pose, pose), preview["matrixRowMajor"],
                          f"{label} occurrence {index} pose")
             check_geometry(source_body, without_pose[offset:end], group_pose,
                            preview, f"{label} occurrence {index}")
             offset = end
 
 
-def verify(server, root, installation=None, *, quarter_turn=False):
+def verify(server, root, installation=None, *, quarter_turn=False, orientations=False):
     scratch = root / "temp"
     scratch.mkdir()
     items, parts = [], []
+    if orientations:
+        bases = (QUARTER_TURN_Z, QUARTER_TURN_Z, QUARTER_TURN_X, QUARTER_TURN_X)
+    else:
+        bases = (QUARTER_TURN_Z if quarter_turn else IDENTITY,) * len(BRANCHES)
     for index, (branch, translation) in enumerate(zip(BRANCHES, TRANSLATIONS, strict=True)):
         base, body, bounds, _ = make_source(index, branch)
-        matrix = translation_matrix(translation, QUARTER_TURN_Z if quarter_turn else IDENTITY)
+        matrix = translation_matrix(translation, bases[index])
         packed = struct.pack("<B16d", 7, *(matrix[4*r+c] for c in range(4) for r in range(4)))
         raw = base[:HEADER_SIZE] + box(bounds) + packed + base[BODY_OFFSET:]
         path = root / f"source-{index}.osd"
@@ -179,9 +233,14 @@ def verify(server, root, installation=None, *, quarter_turn=False):
             compare([node["id"] for node in nodes], [row["nodeId"] for row in preview["placements"]])
             previews[angle] = {row["nodeId"]: row for row in preview["placements"]}
         request.update(setup=setup(ANGLES[-1], DESIGN), groupByBranch=True, rebaseTranslations=True)
+        if orientations:
+            request["rebaseOrientations"] = True
         result = call(send, "create_swiss_osd_images", **request)
 
-    receipt = root / ("swiss-osd-quarter-turn.json" if quarter_turn else "swiss-osd-translations.json")
+    receipt_name = "quarter-turn" if quarter_turn else "translations"
+    if orientations:
+        receipt_name = "orientations"
+    receipt = root / f"swiss-osd-{receipt_name}.json"
     receipt.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     compare(("mm.swiss-osd-images/2", pin, "mm"), (result["schema"], result["manifestSha256"], result["units"]))
     directory = Path(result["directory"])
@@ -193,7 +252,7 @@ def verify(server, root, installation=None, *, quarter_turn=False):
         branch = row["branch"]
         path = directory / (PARENTS[branch] + ".osd")
         require(path.resolve(strict=True) == path and path.is_file(), f"Unexpected file {path}")
-        check_image(row, path, branch, parts, nodes, previews, quarter_turn)
+        check_image(row, path, branch, parts, nodes, previews, bases, orientations)
     compare(pin, digest(manifest.read_bytes()))
     for node, (raw, _, _), item in zip(nodes, parts, items, strict=True):
         model = node["model"]
@@ -213,6 +272,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--installation", type=Path, help="Also generate a pinned MachineCore skeleton and audit the result")
     mode.add_argument("--quarter-turn", action="store_true", help="Use a common +90 degree Z rotation in each branch")
+    mode.add_argument("--orientations", action="store_true", help="Rebase distinct rotations within each branch")
     args = parser.parse_args()
     server = args.serverDll.resolve(strict=True)
     root = args.newScratch.resolve()
@@ -221,4 +281,4 @@ if __name__ == "__main__":
         print(json.dumps(verify(server, root, args.installation.resolve(strict=True))))
     else:
         with patch.dict(os.environ, MM_CAM_EXE=str(root / "absent.exe")):
-            print(json.dumps(verify(server, root, quarter_turn=args.quarter_turn)))
+            print(json.dumps(verify(server, root, quarter_turn=args.quarter_turn, orientations=args.orientations)))
