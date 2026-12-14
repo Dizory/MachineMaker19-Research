@@ -1,7 +1,8 @@
 #requires -Version 7.0
 # Invoked by Probe-GenericLayouts.ps1 -SwissRoundTrip after setting up the host.
 param($Machine, [string] $Folder, [string] $Variant, [string] $Triangle, [switch]$RenameB, [string] $Blocks,
-      [switch] $HolderPoses, [int] $Initial, [int] $Design, [switch] $SocketPairs, [double] $Thickness = 10)
+      [switch] $HolderPoses, [int] $Initial, [int] $Design, [switch] $SocketPairs, [double] $Thickness = 10,
+      [string] $PairInputs)
 $ErrorActionPreference = 'Stop'
 $save = [Assets.Scripts.Model.Assembly.AssemblySerializationSession]::new()
 $load = [Assets.Scripts.Model.Assembly.AssemblyDeserializationSession]::new()
@@ -73,6 +74,17 @@ if ($Blocks) {
 $images = Join-Path $Folder 'Images'
 [void][IO.Directory]::CreateDirectory($images)
 foreach ($node in $Machine.Nodes) {
+    if ($PairInputs) {
+        $role = [string]$Machine.GetNodeTypeByNode($node)
+        if ($role -notin 'X1','B') { continue }
+        $name = "Axis$role.osd"
+        $target = Join-Path $images $name
+        [IO.File]::Copy((Join-Path $PairInputs $name),$target,$false)
+        $local = [Assets.Scripts.Model.OSD.OSDReader]::GetMatrixFromOSD($target)
+        $node.VisualModel.FileName = $target
+        $node.VisualModel.Location.SetMatrixD([ref]$local)
+        continue
+    }
     $target = Join-Path $images ($id + '_' + $Machine.GetNodeTypeByNode($node) + '.osd')
     [IO.File]::Copy($Triangle,$target)
     $node.VisualModel.FileName = $target
@@ -98,9 +110,11 @@ $matchesCount = 0
 foreach ($source in $Machine.Nodes) {
     $target = $mechanisms[0].GetNodeByNodeType($Machine.GetNodeTypeByNode($source))
     $expectedAddress = if ($RenameB -and $source -eq $axis) { 'B' } else { $source.AxisParameters.Address }
+    $assigned = !$PairInputs -or [string]$Machine.GetNodeTypeByNode($source) -in 'X1','B'
     if (!$target -or $expectedAddress -ne $target.AxisParameters.Address -or
         $source.GetParent().AxisParameters.Address -ne $target.GetParent().AxisParameters.Address -or
-        $target.VisualModel.FileName -ne $source.VisualModel.FileName -or ![IO.File]::Exists($target.VisualModel.FileName)) {
+        ($assigned -and ($target.VisualModel.FileName -ne $source.VisualModel.FileName -or ![IO.File]::Exists($target.VisualModel.FileName))) -or
+        (!$assigned -and $target.VisualModel.FileName)) {
         throw "Node, address, parent or file mismatch in $Variant at $($source.Name)"
     }
     $matchesCount++

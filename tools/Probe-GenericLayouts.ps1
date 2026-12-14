@@ -9,7 +9,8 @@ param(
     [switch] $SwissToolBlocks,
     [switch] $SwissHolderPoses,
     [switch] $SwissSocketPairs,
-    [switch] $SwissCapacity
+    [switch] $SwissCapacity,
+    [string] $SwissPairFolder
 )
 $ErrorActionPreference = 'Stop'
 if ($SwissSocketPairs) { $SwissHolderPoses = $true }
@@ -48,6 +49,26 @@ public class MM19LayoutHost : DispatchProxy {
 [MM19LayoutHost]::Assembly = [Assets.Scripts.Model.Assembly.Assembly]::new()
 [MM19LayoutHost]::LoadSession = [Assets.Scripts.Model.Assembly.AssemblyDeserializationSession]::new()
 [IAssemblyProvider]::SetInstance([Reflection.DispatchProxy]::Create([IAssemblyProvider],[MM19LayoutHost]))
+if ($SwissPairFolder) {
+    # Private sandbox prepared by verify_swiss_pair_core.py. No triangle placeholders.
+    $inputs = Join-Path $SwissPairFolder 'inputs'
+    $output = New-Item -ItemType Directory -Path (Join-Path $SwissPairFolder 'schemes')
+    $rows = foreach ($case in (0,0),(45,0),(90,0),(45,45),(90,90)) {
+        $angle, $design = $case
+        $machine = [Assets.Scripts.Model.Mechanisms.SwissType2FBMachine]::new()
+        $machine.ProcessInitNodesAddressables([MM19LayoutHost]::Assembly.Mechanisms)
+        $variants = @($machine.GetTemplateTypes() | Where-Object { $_.Item2 -eq 'Type A (X2 - Y)' })
+        if ($variants.Count -ne 1 -or !$machine.ChangeKinematicsByTemplateType($variants[0].Item1)) {
+            throw 'Expected a unique Swiss Type A (X2 - Y)'
+        }
+        $folder = New-Item -ItemType Directory -Path (Join-Path $output.FullName "I${angle}_D$design")
+        & "$PSScriptRoot/Probe-SwissXml.ps1" -Machine $machine -Folder $folder.FullName `
+            -Variant $variants[0].Item2 -Blocks Main -HolderPoses -SocketPairs `
+            -Initial $angle -Design $design -PairInputs $inputs
+    }
+    $rows | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $output.FullName 'poses.json') -Encoding utf8 -NoNewline
+    return
+}
 $texts = @{}
 $indexDirectory = Split-Path $UnityIndex
 Import-Csv -LiteralPath $UnityIndex | Where-Object { $_.class -eq 'TextAsset' } | ForEach-Object {
