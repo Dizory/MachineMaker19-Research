@@ -33,6 +33,7 @@ def verify(server, installation, cam_exe):
                     raise ValueError(f"{tool}, expected {expected_error}, got {text[:170]}")
                 return json.loads(text)
 
+            previews = []
             for case, name, layout in cases(inputs):
                 path.write_bytes(inputs[name])
                 code = expected["results"][case]
@@ -55,6 +56,9 @@ def verify(server, installation, cam_exe):
                 report = call("preview_machine_layout", args, None if code == "ok" else code)
                 if code == "ok":
                     compare(expected["assignments"], report["assignments"])
+                    previews.append(report)
+            if len(previews) != 6 or any(p != previews[0] for p in previews):
+                raise ValueError("Successful preview reports differ")
             print("23 preview cases, duplicate via worker and draft verified")
 
             args = request(path)
@@ -66,15 +70,41 @@ def verify(server, installation, cam_exe):
             path.write_bytes(inputs["b"])
             for name in ("preview_machine_layout", "inspect_machine_layout", "preview_machine_placements",
                          "localize_milling_poses", "check_milling_export", "create_milling_draft"):
-                extra = ({"poses": {}} if name in ("preview_machine_placements", "check_milling_export",
-                                                    "create_milling_draft") else
-                         {"basePoses": {}} if name == "localize_milling_poses" else {})
+                extra = ({"poses": dict(units="mm", placements=[])}
+                         if name in ("preview_machine_placements", "check_milling_export", "create_milling_draft")
+                         else {"basePoses": dict(world, placements=[])} if name == "localize_milling_poses" else {})
                 for pin, code in ((expected["sha256"]["a"], MISMATCH), (None, FORMAT)):
                     invalid = dict(args["layout"], manifestSha256=pin, bindings=[])
                     call(name, dict(path=str(path), layout=invalid, **extra), code)
+                matched = dict(args["layout"], manifestSha256=expected["sha256"]["b"])
+                empty = dict(matched, bindings=[])
+                # The CLI peer used two different hashes. Keep both keys on the wire.
+                dumps = json.dumps
+                wire = '{"manifestSha256":"' + expected["sha256"]["a"] + '",' + dumps(empty)[1:]
+                with patch("verify_exchange.json.dumps",
+                           side_effect=lambda obj: dumps(obj).replace('"DUPLICATE_LAYOUT"', wire)):
+                    call(name, dict(path=str(path), layout="DUPLICATE_LAYOUT", **extra), FORMAT)
+                # The writer groups ordinary preflight errors under one rejection code.
+                writer = name == "create_milling_draft"
+                call(name, dict(path=str(path), layout=empty, **extra),
+                     "MILLING_INPUT_REJECTED" if writer else "LAYOUT_INCOMPLETE")
+                if extra:
+                    call(name, dict(path=str(path), layout=matched, **extra),
+                         "MILLING_INPUT_REJECTED" if writer else "POSE_INCOMPLETE")
+            for letter in "ab":
+                path.write_bytes(inputs[letter])
+                layout = dict(args["layout"], manifestSha256=expected["sha256"][letter])
+                missing = call("inspect_machine_layout", dict(preview, layout=layout))
+                plan = call("check_milling_export", dict(args, layout=layout))
+                if (missing["geometryChecked"] or missing["assemblyComplete"] or plan["inputsAccepted"]
+                        or plan["blockers"] != ["MODEL_UNAVAILABLE"]):
+                    raise ValueError("Missing models did not block export")
+                for response in (missing, plan):
+                    if [row["status"] for row in response["assignments"]] != ["FILE_NOT_FOUND"] * 2:
+                        raise ValueError("Expected both missing models")
             if list(root.rglob("MM_*.xml")):
                 raise ValueError("Invalid input produced a draft")
-            print("All six tools reject stale and null pins before missing OSD, assignments or poses")
+            print("All six tools verified pin priority, missing assignments, poses where applicable and absent OSD")
 
             path.write_bytes(inputs["a"])
             for p, data in zip(files, images("a"), strict=True):
