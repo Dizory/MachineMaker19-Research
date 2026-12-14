@@ -88,6 +88,7 @@ def geometry(folder, source, version):
     if list(translation(y)) != source["axis"] or translation(x) != ZERO or translation(z) != ZERO:
         raise ValueError("Unexpected axis chain")
     result, wrong = {}, []
+    scale = source.get("twinScale", 1)
     for label, image in source["images"].items():
         axis = x if TARGETS[label] == "X" else z
         key = Path(image).stem
@@ -101,8 +102,8 @@ def geometry(folder, source, version):
             raise ValueError("Unexpected point count")
         # Identify from all four corners after placement, independently of the filename.
         found, = [name for name in TARGETS if all(sub(p, source["ref"]["spindleFace"]) in points
-                                                 for p in controls(name))]
-        if label == "CA":
+                                                 for p in controls(name, scale))]
+        if label == "CA" and scale == 1:
             # Independent measurements by @anzory in Research #1, comment 7700791538.
             corners = {"CA": [(-14, 32, -422), (-9, 32, -422), (-14, 39, -422), (-14, 32, -411)],
                        "CB": [(-39, 19, -411), (-39, 24, -411), (-46, 19, -411), (-39, 19, -400)]}

@@ -121,7 +121,7 @@ def read_package(summary, scratch, source, version, order):
     return path, data, models
 
 
-def verify_fixture(send, summary, scratch, source, version, order):
+def verify_fixture(send, summary, scratch, source, version, order, *, twin_scale=1):
     path, data, models = read_package(summary, scratch, source, version, order)
     nodes = data["nodes"]
     leaves = [node for node in nodes if node["model"] is not None]
@@ -139,7 +139,7 @@ def verify_fixture(send, summary, scratch, source, version, order):
                 for node, target in zip(leaves, "XZ", strict=True)]
     else:
         for node in leaves:
-            label, surface, lines = identify(models[node["model"]])
+            label, surface, lines = identify(models[node["model"]], twin_scale)
             if (surface, lines) != twin_mesh:
                 raise ValueError(f"Unexpected Twin geometry for {version} {label}")
             labels[node["id"]] = label

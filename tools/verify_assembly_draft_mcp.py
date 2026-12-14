@@ -23,16 +23,17 @@ from verify_step_confirmation import controls, reviewed
 from verify_step_confirmation_mcp import confirm
 from verify_step_csharp_transfer import inspect_copy
 from verify_step_fixed_pin import call, compare_orders
-from verify_step_import_mcp import import_step, stdio_session
+from verify_step_import_mcp import import_step, stdio_session, verify_fixture
 from verify_step_mcp_units import PINS
 from verify_step_nested import identify
+from verify_step_units import SCALES
 
 
 CREATE = "create_milling_draft_from_assembly"
 
 
 def nested(send, root, scratch, sample):
-    # Exercise optional arguments independently of the five STEP profiles.
+    # Exercise optional arguments independently of the STEP profiles.
     manifest, _, raw = prepare(root / "nested")
     job = load(EXAMPLE / "nested-job.json")
     assembly = load(EXAMPLE / "reference-nested.json")["assemblyPoses"]
@@ -64,14 +65,22 @@ def check_copy(send, folder, version, kind, saved, sample):
     return count
 
 
-def write(send, version, kind, source, root, scratch, sample, allocated):
-    step = root / (kind + ".step")
-    step.write_bytes(source)
+def write(send, version, kind, unit, source, root, scratch, sample, allocated):
+    step = root / f"{kind}-{unit}.step"
+    with step.open("xb") as stream:
+        stream.write(source)
+    if kind not in PINS:
+        other = step_assembly(unit, nested=True, reverse_root=kind == "CD")
+        call(send, "import_step_assembly", dict(path=str(step), sourceSha256=digest(other)), "STEP_DIGEST_MISMATCH")
     receipt = import_step(send, step, digest(source))
     original = Path(receipt["manifestPath"])
     allocated.add(original.parent)
     before = snapshot(original.parent)
-    rows, args = controls(send, version, kind, receipt, scratch, source)
+    if kind in PINS:
+        rows, args = controls(send, version, kind, receipt, scratch, source)
+    else:
+        case, args = verify_fixture(send, receipt, scratch, source, version, kind, twin_scale=SCALES[unit])
+        rows = case.rows
     path, pin = confirm(send, receipt, before, scratch, allocated)
     updated = dict(path=str(path), layout=dict(args["layout"], manifestSha256=pin))
     reviewed(send, updated, rows)
@@ -107,10 +116,12 @@ def write(send, version, kind, source, root, scratch, sample, allocated):
                 or not check_image(out, split_pose(raw)[0], pose["matrixRowMajor"])):
             raise ValueError("Changed OSD payload, missing matrix or incorrect binding")
         if fixed:
-            label, _, _ = identify(raw)
+            label, _, _ = identify(raw, SCALES[unit])
             images[label] = route["image"]
     saved = dict(xml=xml.name, ref=sample["referencePoints"], axis=sample["workpieceBase"], images=images,
                  saved=draft["inventory"], hashes=snapshot(xml.parent))
+    if fixed:
+        saved["twinScale"] = SCALES[unit]
     if (snapshot(original.parent) != before or snapshot(path.parent) != {**before, path.name: pin}
             or step.read_bytes() != source):
         raise ValueError("STEP or server package changed")
@@ -118,8 +129,10 @@ def write(send, version, kind, source, root, scratch, sample, allocated):
 
 
 def verify(server, installation, cam, version, dest, sample):
-    sources = {unit: step_assembly(unit) for unit in PINS}
-    sources.update(CD=step_assembly(nested=True), DC=step_assembly(nested=True, reverse_root=True))
+    sources = {(unit, unit): step_assembly(unit) for unit in PINS}
+    for unit in SCALES:
+        for order in ("CD", "DC"):
+            sources[order, unit] = step_assembly(unit, nested=True, reverse_root=order == "DC")
     saved, expected, allocated = {}, {}, set()
     with TemporaryDirectory(prefix="mm-step-write-") as temp:
         root = Path(temp).resolve()
@@ -131,12 +144,13 @@ def verify(server, installation, cam, version, dest, sample):
             if (set(schema["required"]) != required
                     or set(schema["properties"]) != required | {"allowEmptyAxes", "fixedNodeIds", "card"}):
                 raise ValueError("Unexpected assembly draft schema")
-            for kind, source in sources.items():
-                folder, saved[kind] = write(send, version, kind, source, root, scratch, sample, allocated)
-                expected[kind] = check_copy(send, folder, version, kind, saved[kind], sample)
-                copytree(folder, dest / kind)
+            for key, source in sources.items():
+                kind, unit = key
+                folder, saved[key] = write(send, version, kind, unit, source, root, scratch, sample, allocated)
+                expected[key] = check_copy(send, folder, version, kind, saved[key], sample)
+                copytree(folder, dest / "-".join(key))
             nested(send, root, scratch, sample)
-        if len(allocated) != 10 or any(p.exists() for p in allocated):
+        if len(allocated) != 2 * len(sources) or any(p.exists() for p in allocated):
             raise ValueError("Temporary STEP packages survived EOF")
     if root.exists():
         raise ValueError("Writer workspace still present")
@@ -145,13 +159,26 @@ def verify(server, installation, cam, version, dest, sample):
         reader = Path(temp).resolve()
         with patch.dict(os.environ, MM_CAM_EXE=str(reader / "absent.exe")), \
                 stdio_session(server, reader / "absent", reader, reader) as send:
-            for kind in sources:
-                if check_copy(send, dest / kind, version, kind, saved[kind], sample) != expected[kind]:
+            for key in sources:
+                if check_copy(send, dest / "-".join(key), version, key[0], saved[key], sample) != expected[key]:
                     raise ValueError("Relocation changed geometry")
     if snapshot(dest) != before:
         raise ValueError("Changed draft during inspection")
-    print(version, "5 relocated drafts, empty X with card, CD/DC max error",
-          compare_orders(expected["CD"], expected["DC"]), "mm")
+    for unit, scale in SCALES.items():
+        cd, dc = expected["CD", unit], expected["DC", unit]
+        error = compare_orders(cd, dc)
+        # Scale the geometry in assembly coordinates. The spindle face stays in mm.
+        face = sample["referencePoints"]["spindleFace"]
+        count = 0
+        for label, (_, points) in cd.items():
+            baseline = expected["CD", "mm"][label][1]
+            for actual, reference in zip(points, baseline, strict=True):
+                for x, x0, origin in zip(actual, reference, face, strict=True):
+                    if abs(x - ((x0 + origin) * scale - origin)) > 1e-8:
+                        raise ValueError(f"Incorrect Base scaling for {unit} {label}")
+                    count += 1
+        print(version, unit, count, "Twin coordinates per order, CD/DC max error", error, "mm")
+    print(version, len(sources), "relocated drafts and empty X with card verified")
 
 
 if __name__ == "__main__":

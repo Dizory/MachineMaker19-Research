@@ -1,5 +1,6 @@
 """Verify STEP nesting and occurrence detection without running a native importer."""
 from hashlib import sha256
+import struct
 import unittest
 
 from verify_base_points import tetrahedron
@@ -7,6 +8,14 @@ from verify_milling_worker import IDENTITY
 from verify_step_nested import POINTS, check_tree, controls, identify, parent_point, step_assembly, transform
 from verify_step_reorder import mismatch
 from verify_step_fixed_pin import CORNERS, compare_orders
+
+
+NESTED_CORNERS = {
+    "CA": ((111, -28, 58), (116, -28, 58), (111, -21, 58), (111, -28, 69)),
+    "CB": ((86, -41, 69), (86, -36, 69), (79, -41, 69), (86, -41, 80)),
+    "DA": ((-69, 87, 37), (-64, 87, 37), (-69, 87, 44), (-69, 76, 37)),
+    "DB": ((-94, 76, 24), (-94, 76, 29), (-101, 76, 24), (-94, 65, 24)),
+}
 
 
 def sample(points):
@@ -54,6 +63,30 @@ class StepNestedTests(unittest.TestCase):
         self.assertEqual(wrong[0], (-129, -71, 58))
         with self.assertRaises(ValueError):
             identify(sample(wrong))
+
+    def test_scaled_corners_and_edge_midpoints(self):
+        for label, corners in NESTED_CORNERS.items():
+            for scale in (10, 1000):
+                with self.subTest(label=label, scale=scale):
+                    points = [tuple(coordinate * scale for coordinate in point) for point in corners]
+                    start, end = points[:2]
+                    midpoint = tuple((a + b) / 2 for a, b in zip(start, end))
+                    line_prefix = sample(points) + struct.pack("<BiB3f", 0, 2, 3, *start)
+                    data = line_prefix + struct.pack("<B3fB", 3, *midpoint, 1)
+                    self.assertEqual(controls(label, scale), points)
+                    self.assertEqual(identify(data, scale), (label, 12, 2))
+                    x, y, z = midpoint
+                    off_edge = line_prefix + struct.pack("<B3fB", 3, x + 1, y, z, 1)
+                    with self.assertRaisesRegex(ValueError, "Unexpected additional vertex"):
+                        identify(off_edge, scale)
+
+    def test_rejects_mismatched_unit_scales(self):
+        for label, corners in NESTED_CORNERS.items():
+            for scale, wrong_scale in ((1, 10), (1, 1000), (10, 1), (10, 1000), (1000, 1), (1000, 10)):
+                with self.subTest(label=label, scale=scale, wrong_scale=wrong_scale):
+                    points = [tuple(coordinate * scale for coordinate in point) for point in corners]
+                    with self.assertRaisesRegex(ValueError, "Expected one placement"):
+                        identify(sample(points), wrong_scale)
 
     def test_base_points_survive_changed_fixed_ids(self):
         cd, dc = {}, {}

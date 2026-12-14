@@ -21,18 +21,22 @@ def parent_point(label, p):
     raise ValueError("Unknown placement")
 
 
-def controls(label):
-    return [parent_point(label[0], transform(p, "AB".index(label[1]))) for p in POINTS]
+def controls(label, scale=1):
+    child = "AB".index(label[1])
+    # Apply the unit conversion to the composed point, including both placements.
+    return [tuple(scale * coordinate for coordinate in parent_point(label[0], transform(p, child)))
+            for p in POINTS]
 
 
-def identify(data):
+def identify(data, scale=1):
     surface, lines, _ = primitives(data)
     # This fixture has only integer corners and exactly representable midpoints.
-    labels = [label for label in TARGETS if set(controls(label)).issubset(surface)]
+    placements = {label: controls(label, scale) for label in TARGETS}
+    labels = [label for label, corners in placements.items() if set(corners).issubset(surface)]
     if len(labels) != 1:
         raise ValueError(f"Expected one placement, got {labels}")
     label, = labels
-    corners = controls(label)
+    corners = placements[label]
     valid = {tuple((x+y)/2 for x, y in zip(a, b)) for a in corners for b in corners}
     if not set(surface + lines).issubset(valid):
         raise ValueError("Unexpected additional vertex")
