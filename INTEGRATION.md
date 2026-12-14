@@ -163,6 +163,8 @@
 
 ## MM-08 · Ручная B в Swiss Type A (X2 - Y)
 
+В [MachineMakerMcp 1ea5f05](https://github.com/Dizory/MachineMakerMcp/commit/1ea5f05a322789c15e673680a4326cafd9f44cc8) добавлен `create_swiss_step_images`. [Сквозная проверка записи](contracts/swiss/MM-08.md#запись-локальных-osd-из-подтверждённой-сборки) охватывает девять контрольных STEP, по 30 вхождений на установку. Для 0°, 45° и 90° из одного подтверждённого импорта получены побайтно одинаковые OSD. По файлам восстановлены координаты обоих концов ребра из [независимого расчёта Андрея](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7703725396). Комплект содержит только изображения. Привязка в XML автомата и движение в CAM остаются отдельными проверками.
+
 В [MachineMakerMcp 527ea08](https://github.com/Dizory/MachineMakerMcp/commit/527ea0882e9e110d926153939dfa576beaf993b4) инструмент `localize_swiss_step_placements` вычисляет [локальные позы для AxisX1 и AxisB](contracts/swiss/MM-08.md#локальные-позы-для-axisx1-и-axisb). При шести сочетаниях углов для каждой детали использована одна локальная матрица. На версиях 19 и 20 результат сверили через MachineCore на отдельных копиях OSD и сравнили координаты с предпросмотром.
 
 В [MachineMakerMcp b560de2](https://github.com/Dizory/MachineMakerMcp/commit/b560de2d3d5688e2b300c61d42cdd4a4d82545f4) появился `preview_swiss_step_placements`. [Проверены обе части блока из подтверждённого STEP](contracts/swiss/MM-08.md#предпросмотр-неподвижной-и-поворотной-частей-step) на версиях 19 и 20. Для девяти входов сверены матрицы и координаты вершин в X1. Файлы станка не создаются.
