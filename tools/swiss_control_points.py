@@ -1,4 +1,4 @@
-"""Verify the paged corner snaps of the synthetic Swiss control cubes."""
+"""Verify local and X1 corner snaps of the synthetic Swiss control cubes."""
 
 from math import cos, radians, sin
 from operator import mul
@@ -9,7 +9,7 @@ from swiss_cube_sat import _check_values
 
 
 def check_control_points(head, angle, branch, records):
-    """Check local Snap records and return both cubes' corners in X1 order."""
+    """Check all sixteen local and X1 Snap records and return the corners in X1 order."""
     if branch not in ("fixed", "rotating"):
         raise ValueError(f"Unknown control branch: {branch}")
     if len(records) != 16:
@@ -17,8 +17,8 @@ def check_control_points(head, angle, branch, records):
 
     snaps = head[f"{branch}Snaps"]
     preview = snaps["snapPreview"]
-    if snaps["snapCount"] != 16 or snaps["hasMoreSnaps"] is not True or len(preview) != 8:
-        raise ValueError(f"{branch}: expected eight preview points out of sixteen snaps")
+    if snaps["snapCount"] != 16 or snaps["hasMoreSnaps"] is not False or len(preview) != 16:
+        raise ValueError(f"{branch}: expected the complete sixteen-point preview")
 
     matrix = head[f"{branch}ToX1"]
     rotation_rows = tuple(matrix[start:start + 3] for start in (0, 4, 8))
@@ -33,7 +33,7 @@ def check_control_points(head, angle, branch, records):
     expected_reader_normal = tuple(-value for value in expected_normal)
 
     positions = []
-    for index, record in enumerate(records):
+    for index, (record, sample) in enumerate(zip(records, preview, strict=True)):
         x, y, z = CORNERS[index % len(CORNERS)]
         if index >= len(CORNERS):
             x += shift
@@ -60,13 +60,16 @@ def check_control_points(head, angle, branch, records):
         _check_values(normal, expected_normal, f"{label} X1 normal")
         _check_values(reader_normal, expected_reader_normal, f"{label} X1 readerNormal")
 
-        if index < len(preview):
-            sample = preview[index]
-            if any(sample[key] != record[key] for key in ("index", "opcode", "kind")):
-                raise ValueError(f"{label}: preview and local Snap metadata differ")
-            _check_values(sample["geometry"]["position"], position, f"{label} preview position")
-            _check_values(sample["geometry"]["normal"], normal, f"{label} preview normal")
-            _check_values(sample["readerNormal"], reader_normal, f"{label} preview readerNormal")
+        if (type(sample["index"]) is not int or sample["index"] != index
+                or sample["opcode"] != 8 or sample["kind"] != "point"):
+            raise ValueError(f"{label}: expected an ordered preview point Snap with opcode 8")
+        for field, actual, transformed, independent in (
+            ("position", sample["geometry"]["position"], position, expected),
+            ("normal", sample["geometry"]["normal"], normal, expected_normal),
+            ("readerNormal", sample["readerNormal"], reader_normal, expected_reader_normal),
+        ):
+            _check_values(actual, independent, f"{label} preview {field} in X1")
+            _check_values(actual, transformed, f"{label} preview {field} versus transformed local Snap")
         positions.append(position)
 
     return positions

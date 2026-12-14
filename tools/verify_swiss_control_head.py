@@ -73,11 +73,11 @@ def verify(server, root, reader, scratch):
             local = records[branch] = read_pages(send, path, pins[path], cubes[pose])
             colors = (0, 2) if branch == "rotating" else (1, 3)
             check_mesh(native[axis], pins[path], cubes[pose], colors, local)
-        for angle in ANGLES:
-            audit = call(send, "audit_machine_files", **arguments, swissHeadDeg=angle)
-            compare(reference["imageComparison"], audit["imageComparison"])
-            head = audit["swissHead"]
-            check_control_pose(head, angle)
+        audit = call(send, "audit_machine_files", **arguments,
+                     swissHeadAnglesDeg=list(ANGLES), swissSnapLimit=16)
+        compare(reference["imageComparison"], audit["imageComparison"])
+        for angle, head in zip(ANGLES, audit["swissHeads"], strict=True):
+            check_control_pose(head, angle, preview_limit=16)
             points = {branch: check_control_points(head, angle, branch, local)
                       for branch, local in records.items()}
             poses.append(dict(angleDeg=angle, cornersInX1Mm=points))

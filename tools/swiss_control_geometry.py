@@ -11,15 +11,17 @@ CENTER = (12.5, -25.25, 37.75)
 X1_AXES = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
 
 
-def _branch(head, name, matrix, position, shift):
+def _branch(head, name, matrix, position, shift, preview_limit):
     _check_values(head[f"{name}ToX1"], matrix, f"{name}ToX1")
     first = [position(*corner) for corner in CORNERS]
     second = [(x + shift, y, z) for x, y, z in first]
     snaps = head[f"{name}Snaps"]
     preview = snaps["snapPreview"]
-    if snaps["snapCount"] != 16 or snaps["hasMoreSnaps"] is not True or len(preview) != 8:
-        raise ValueError(f"{name}: expected eight preview points out of sixteen snaps")
-    for index, (record, point) in enumerate(zip(preview, first, strict=True)):
+    expected_preview = (first + second)[:preview_limit]
+    has_more = len(expected_preview) < len(first) + len(second)
+    if snaps["snapCount"] != 16 or snaps["hasMoreSnaps"] is not has_more or len(preview) != len(expected_preview):
+        raise ValueError(f"{name}: expected {len(expected_preview)} preview points out of sixteen snaps")
+    for index, (record, point) in enumerate(zip(preview, expected_preview, strict=True)):
         if record["index"] != index or record["kind"] != "point":
             raise ValueError(f"{name} snap {index}: expected an ordered point")
         _check_values(record["geometry"]["position"], point, f"{name} snap {index}")
@@ -41,7 +43,7 @@ def _gap(fixed, rotating, axis):
     return max(forward, backward), [sign * component for component in axis]
 
 
-def check_control_pose(head, angle):
+def check_control_pose(head, angle, *, preview_limit=8):
     """Check one audit head and return a compact JSON-safe geometry summary."""
     if angle not in ANGLES:
         raise ValueError(f"Unsupported control angle: {angle}")
@@ -67,9 +69,9 @@ def check_control_pose(head, angle):
         dy, dz = 14 + y, z - 5
         return cx + x, cy + c * dy - s * dz, cz + s * dy + c * dz
 
-    fixed, fixed_second, fixed_bounds = _branch(head, "fixed", fixed_matrix, fixed_position, -30)
+    fixed, fixed_second, fixed_bounds = _branch(head, "fixed", fixed_matrix, fixed_position, -30, preview_limit)
     rotating, rotating_second, rotating_bounds = _branch(
-        head, "rotating", rotating_matrix, rotating_position, 40
+        head, "rotating", rotating_matrix, rotating_position, 40, preview_limit
     )
     axes = (*X1_AXES, (0, c, s), (0, -s, c))
     projections = [_gap(fixed + fixed_second, rotating + rotating_second, axis) for axis in axes]
