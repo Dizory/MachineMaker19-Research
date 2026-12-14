@@ -17,8 +17,11 @@ def check_xml(machine, children, direct):
     """Check added nodes in order, then check the remaining tree on an in-memory copy."""
     for axis in ("X", "Y", "Z"):
         parent, = machine.findall(f"Schema//SCType[@ID='Axis{axis}'][@Type='TMachineAxis']")
-        fixed = [node for node in parent.findall("SCType[@Type='TMachineAxis']")
-                 if not (axis == "Y" and node.get("ID") == "AxisX")]
+        fixed = parent.findall("SCType[@Type='TMachineAxis']")
+        if axis == "Y":
+            if not fixed or fixed[0].get("ID") != "AxisX":
+                raise ValueError("Expected AxisX first under AxisY")
+            fixed = fixed[1:]
         if [child.get("ID") for child in fixed] != [name for name in children if name.startswith(axis)]:
             raise ValueError(f"Unexpected child ID or order under {axis}")
         for child in fixed:
@@ -40,7 +43,8 @@ def check_draft(root, report, children, direct, sources, matrices, points):
         raise ValueError("Unexpected destination")
     xml, = folder.glob("*.xml")
     machine, = ET.parse(xml).getroot().findall("SCType[@Type='AbstractMachine']")
-    if (report["nodes"] != 5 + len(children) or folder.name != xml.stem or xml.stem != report["id"]
+    if (report["nodes"] != 5 + len(children) or report["axesCount"] != 4 + len(children)
+            or folder.name != xml.stem or xml.stem != report["id"]
             or machine.get("ID") != xml.stem or machine.find("GUID").get("DefaultValue") != report["guid"]):
         raise ValueError("Unexpected identity or node count")
     chains = check_xml(machine, children, direct)
