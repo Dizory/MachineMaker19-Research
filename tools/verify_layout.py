@@ -147,7 +147,85 @@ def check_placements(send, manifest, layout):
     print("MM-09 placements passed: three poses, 13 rejections and recovery")
 
 
-def verify(server, cases=(), rejections=(), installation=None, placements=False):
+def check_export(send, installation, layout):
+    base = installation.parent / "Machines/Schemas"
+    mesh_bytes = (base / "Abstract/Images/LowerEDMHead.osd").read_bytes()
+    empty = (base / "Milling/5-axis (AB)/Mira2/Images/AxisY.osd").read_bytes()
+    poses = load(EXAMPLE / "poses.json")
+    placed = load(EXAMPLE / "placed.json")
+    doc = load(EXAMPLE / "example.mm.json")
+    doc["diagnostics"] = []
+    digest = sha256(mesh_bytes).hexdigest()
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        manifest = root / "export.mm.json"
+        (root / "images").mkdir()
+        for model in doc["models"]:
+            (root / model["path"]).write_bytes(mesh_bytes)
+            model["sha256"] = digest
+
+        def check(blockers, plan=layout, slide="ok", head="ok"):
+            manifest.write_text(json.dumps(doc), encoding="utf-8")
+            before = {f.relative_to(root): f.read_bytes() for f in root.rglob("*") if f.is_file()}
+            args = dict(path=str(manifest), layout=plan, poses=poses)
+            result = send("tools/call", dict(name="check_milling_export", arguments=args))
+            if result.get("isError"):
+                raise ValueError(result["content"][0]["text"][:150])
+            report = json.loads(result["content"][0]["text"])
+            targets = {b["nodeId"]: b["target"] for b in plan["bindings"]}
+            models = {m["path"]: m for m in doc["models"]}
+            rows = deepcopy(placed["assignments"])
+            for row, status in zip(rows, [slide, slide, head], strict=True):
+                target = targets[row["nodeId"]]
+                asset = models[row["model"]]
+                row.update(target=target, status=status, image=f"Images/{target}.osd",
+                           sha256=asset["sha256"], ch=asset["ch"])
+            compare(dict(schema="mm.milling-export-check/1", template="MillMachine_3d_Z_Tool_YX_Workpiece",
+                         inputsAccepted=not blockers, blockers=blockers, units="mm", nodes=plan["nodes"],
+                         assignments=rows, diagnostics=doc["diagnostics"], chChecked=False,
+                         kinematicsChecked=False), report)
+            if before != {f.relative_to(root): f.read_bytes() for f in root.rglob("*") if f.is_file()}:
+                raise ValueError("Read-only export check modified the fixture")
+
+        check([])
+        plan = deepcopy(layout)
+        plan["nodes"][1]["parent"] = "Base"
+        check(["TEMPLATE_TREE"], plan)
+        doc["diagnostics"] = [{"code": "converter_error", "line": 6}]
+        check(["SOURCE_DIAGNOSTICS"])
+        doc["diagnostics"] = []
+        doc["models"][0]["ch"] = "error"
+        check(["CH_ERROR"])
+        doc["models"][0]["ch"] = "not_requested"
+        (root / "images/slide.osd").unlink()
+        check(["MODEL_UNAVAILABLE"], slide="FILE_NOT_FOUND")
+        (root / "images/slide.osd").write_bytes(mesh_bytes)
+        plan = deepcopy(layout)
+        plan["bindings"][1]["target"] = "X"
+        check(["TARGET_REUSED"], plan)
+        doc["models"][0]["sha256"] = None
+        check(["MODEL_UNAVAILABLE"], slide="MISSING_AT_EXPORT")
+        doc["models"][0]["sha256"] = digest
+        (root / "images/slide.osd").write_bytes(mesh_bytes[:-1] + bytes([mesh_bytes[-1] ^ 1]))
+        check(["MODEL_UNAVAILABLE"], slide="OSD_DIGEST_MISMATCH")
+        (root / "images/head.osd").write_bytes(empty)
+        doc["models"][1]["sha256"] = sha256(empty).hexdigest()
+        doc["models"][0]["ch"] = "error"
+        doc["diagnostics"] = [{"code": "converter_error", "line": 6}]
+        plan["nodes"][1]["parent"] = "Base"
+        check(["TEMPLATE_TREE", "TARGET_REUSED", "SOURCE_DIAGNOSTICS", "CH_ERROR",
+               "MODEL_UNAVAILABLE", "EMPTY_MESH"], plan, "OSD_DIGEST_MISMATCH", "OSD_NO_PRIMITIVES")
+        doc["diagnostics"] = []
+        doc["models"][0]["ch"] = "not_requested"
+        (root / "images/slide.osd").write_bytes(mesh_bytes)
+        check(["EMPTY_MESH"], head="OSD_NO_PRIMITIVES")
+        (root / "images/head.osd").write_bytes(mesh_bytes)
+        doc["models"][1]["sha256"] = digest
+        check([])
+    print("MM-09 export inputs passed: 11 states, six blockers, read-only recovery")
+
+
+def verify(server, cases=(), rejections=(), installation=None, placements=False, export_check=False):
     manifest = EXAMPLE / "example.mm.json"
     layout = load(EXAMPLE / "layout.json")
     expected = load(EXAMPLE / "expected.json")
@@ -179,6 +257,10 @@ def verify(server, cases=(), rejections=(), installation=None, placements=False)
             check_placements(send, manifest, layout)
         if installation:
             check_geometry(send, installation, layout)
+        if export_check:
+            if not installation:
+                raise ValueError("--export-check requires --installation")
+            check_export(send, installation, layout)
     print(f"MM-09 passed: shared example, six errors, recovery, "
           f"{len(cases)} extra previews and {len(rejections)} extra rejections")
 
@@ -187,6 +269,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
     parser.add_argument("--placements", action="store_true", help="Check local poses and rejection codes")
+    parser.add_argument("--export-check", action="store_true", help="Check milling export inputs without writing a machine")
     parser.add_argument("--installation", type=Path, help="MachineMaker directory for local OSD checks")
     parser.add_argument("--case", nargs=3, action="append", default=[],
                         metavar=("MANIFEST", "LAYOUT", "EXPECTED"))
@@ -194,4 +277,4 @@ if __name__ == "__main__":
                         metavar=("MANIFEST", "LAYOUT", "ERROR_CODE"))
     args = parser.parse_args()
     verify(args.server.resolve(strict=True), args.case, args.reject,
-           args.installation.resolve(strict=True) if args.installation else None, args.placements)
+           args.installation.resolve(strict=True) if args.installation else None, args.placements, args.export_check)
