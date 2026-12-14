@@ -1,17 +1,42 @@
 // Research-only supervisor for the pinned Pair. The caller owns a fresh temporary directory.
 using System.Diagnostics;
 using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 
 internal static class StepPairSupervisor
 {
-    private static byte[] Source(string path)
+    private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+    private static byte[] Source(string path, string? expected = null)
     {
+        if (expected != null && !Regex.IsMatch(expected, @"\A[0-9a-f]{64}\z"))
+            throw new InvalidDataException("STEP_DIGEST_FORMAT");
         var file = new FileInfo(path);
-        if (file.Length != 3757) throw new InvalidDataException("Pair size");
+        if (file.Length != 3757) throw new InvalidDataException("STEP_FIXTURE_REQUIRED");
         var data = StepPairProbe.Read(file);
-        if (Convert.ToHexStringLower(SHA256.HashData(data)) != StepPairProbe.PairDigest)
-            throw new InvalidDataException("Pair digest");
+        string actual = Digest(data);
+        if (expected != null && expected != actual) throw new InvalidDataException("STEP_DIGEST_MISMATCH");
+        if (actual != StepPairProbe.PairDigest) throw new InvalidDataException("STEP_FIXTURE_REQUIRED");
         return data;
+    }
+
+    private static string Summary(string path, byte[] input, byte[] manifest)
+    {
+        using var document = JsonDocument.Parse(manifest);
+        var root = document.RootElement;
+        var result = JsonSerializer.Serialize(new
+        {
+            manifestPath = path, manifestSha256 = Digest(manifest), sourceSha256 = Digest(input),
+            temporary = true, units = root.GetProperty("units").GetString(),
+            nodeCount = root.GetProperty("nodes").GetArrayLength(),
+            modelCount = root.GetProperty("models").GetArrayLength(),
+            diagnosticCount = root.GetProperty("diagnostics").GetArrayLength(),
+            geometryChecked = false
+        });
+        if (Encoding.UTF8.GetByteCount(result) + 2 > 4096) throw new InvalidDataException("STEP_RESULT_SIZE");
+        return result;
     }
 
     private static async Task Execute(string job, string scratch, string version, string mode, CancellationToken token)
@@ -75,8 +100,8 @@ internal static class StepPairSupervisor
         }
     }
 
-    private static async Task Run(string root, string version, byte[] input, string mode, string destination,
-                                  CancellationToken token)
+    private static async Task<string> Run(string root, string version, byte[] input, string mode, string destination,
+                                          CancellationToken token)
     {
         var stage = Directory.CreateTempSubdirectory("PairStage-");
         bool published = false;
@@ -91,7 +116,7 @@ internal static class StepPairSupervisor
             File.WriteAllBytes(cad, input);
 #if PAIR_SUPERVISOR_TEST
             // Seed only the mock worker with a complete result from our first successful run.
-            if (mode != "native")
+            if (mode != "native" && !mode.StartsWith("log-", StringComparison.Ordinal))
             {
                 Directory.CreateDirectory(output);
                 foreach (var path in Directory.GetFiles(Path.Combine(root, "first", "export")))
@@ -118,12 +143,14 @@ internal static class StepPairSupervisor
             byte[] candidate = StepPairProbe.Read(new FileInfo(held));
             byte[] rebuilt = StepPairProbe.BuildManifest(job, output, 2, version == "19" ? 4 : 6);
             if (!candidate.AsSpan().SequenceEqual(rebuilt)) throw new InvalidDataException("Manifest mismatch");
+            string result = Summary(Path.Combine(root, destination, "export", "pair.mm.json"), input, candidate);
             File.Move(held, manifest);
             await Cleanup(temporary);
             temporary = null;
             token.ThrowIfCancellationRequested();
             Directory.Move(job, Path.Combine(root, destination));
             published = true;
+            return result;
         }
         finally
         {
@@ -133,6 +160,22 @@ internal static class StepPairSupervisor
     }
 
 #if PAIR_SUPERVISOR_TEST
+    // Test build only. Generate diagnostics alongside a fresh native Pair before the parent's checks.
+    private static int WithLog(string version, string mode)
+    {
+        if (StepPairProbe.Main([version]) != 0) return 1;
+        int count = mode switch { "log-one" => 1, "log-limit" => 65536, "log-over" => 65537, _ => 0 };
+        string job = Environment.CurrentDirectory;
+        string output = Path.Combine(job, "export");
+        using (var stream = new FileStream(Path.Combine(job, "LogSTEP.txt"), FileMode.CreateNew))
+        using (var log = new StreamWriter(stream))
+            for (int i = 0; i < count; i++) log.WriteLine("ERR: PRIVATE");
+        string path = Path.Combine(output, "pair.mm.json");
+        File.Delete(path);
+        File.WriteAllBytes(path, StepPairProbe.BuildManifest(job, output, 2, version == "19" ? 4 : 6));
+        return 0;
+    }
+
     private static int Simulate(string mode)
     {
         string manifest = Path.Combine("export", "pair.mm.json");
@@ -192,20 +235,30 @@ internal static class StepPairSupervisor
     {
         if (!OperatingSystem.IsWindows()) return 2;
         if (args is ["--child", "19" or "20", "native"]) return StepPairProbe.Main([args[1]]);
+        string mode = "native";
 #if PAIR_SUPERVISOR_TEST
+        if (args is ["--child", "19" or "20", "log-one" or "log-limit" or "log-over"])
+            return WithLog(args[1], args[2]);
         if (args is ["--child", "19" or "20", _]) return Simulate(args[2]);
+        if (args is ["--import", "19" or "20", _, "log-one" or "log-limit" or "log-over"])
+        {
+            mode = args[3];
+            args = args[..3];
+        }
 #endif
-        if (args is not ["19" or "20"]) return 2;
+        bool import = args is ["--import", "19" or "20", _];
+        if (!import && args is not ["19" or "20"]) return 2;
+        string version = import ? args[1] : args[0];
         string root = Environment.CurrentDirectory;
         string source = Path.Combine(root, "pair.step");
         if (Directory.EnumerateFileSystemEntries(root).Count() != 1) return 2;
-        byte[] input = Source(source);
+        byte[] input = Source(source, import ? args[2] : null);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(150));
 #if PAIR_SUPERVISOR_TEST
-        await Controls(root, args[0], input, deadline.Token);
+        if (!import) await Controls(root, version, input, deadline.Token);
 #endif
-        await Run(root, args[0], input, "native", "ready", deadline.Token);
-        Console.WriteLine("Ready");
+        string result = await Run(root, version, input, mode, "ready", deadline.Token);
+        Console.WriteLine(import ? result : "Ready");
         return 0;
     }
 }

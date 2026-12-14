@@ -64,14 +64,16 @@ def read_control(dest, order, sample):
                 images=doc["images"], ref=sample["referencePoints"], axis=sample["workpieceBase"])
 
 
-def substitute(current, other):
+def substitute(current, other, version):
     # Keep the original XML and name. The replacement is another X part with the same Matrix.
     dest = current["folder"].with_name(current["folder"].name + "-other")
     name = current["images"]["CA"]
     expected = current["folder"] / name
     replacement = other["folder"] / other["images"]["CB"]
     a, b = expected.read_bytes(), replacement.read_bytes()
-    if len(a) != len(b) or a == b or split_pose(a)[1] != split_pose(b)[1]:
+    offsets = [split_pose(data)[2] for data in (a, b)]
+    if (len(a) != len(b) or len(a) != {"19": 536, "20": 3587}[version] or a == b
+            or None in offsets or a[offsets[0]:offsets[0]+128] != b[offsets[1]:offsets[1]+128]):
         raise ValueError("Expected distinct images with identical size and pose")
     copytree(current["folder"], dest, ignore=ignore_patterns(expected.name))
     copyfile(replacement, dest / name)
@@ -100,6 +102,12 @@ def geometry(folder, source, version):
         # Identify from all four corners after placement, independently of the filename.
         found, = [name for name in TARGETS if all(sub(p, source["ref"]["spindleFace"]) in points
                                                  for p in controls(name))]
+        if label == "CA":
+            # Independent measurements by @anzory in Research #1, comment 7700791538.
+            corners = {"CA": [(-14, 32, -422), (-9, 32, -422), (-14, 39, -422), (-14, 32, -411)],
+                       "CB": [(-39, 19, -411), (-39, 24, -411), (-46, 19, -411), (-39, 19, -400)]}
+            if not set(corners[found]).issubset(points):
+                raise ValueError("Measured Base corners differ from peer controls")
         if found != label:
             wrong.append((label, found))
         result[label] = (key, points)
@@ -128,7 +136,7 @@ def verify(server, builds):
             dest = root / version
             transfer(worker, server, version, installation, cam, dest, sample)
             cd, dc = [read_control(dest, order, sample) for order in ("CD", "DC")]
-            cases[version] = [(first, substitute(first, other)) for first, other in ((cd, dc), (dc, cd))]
+            cases[version] = [(first, substitute(first, other, version)) for first, other in ((cd, dc), (dc, cd))]
         before = snapshot(root)
         env = dict(MM19_HOME=str(root / "absent"), MM_CAM_EXE=str(root / "absent.exe"))
         with patch.dict(os.environ, env), stdio_session(server, timeout=90) as send:
