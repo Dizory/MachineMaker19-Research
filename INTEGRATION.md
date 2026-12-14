@@ -39,7 +39,11 @@
 
 В [MachineMakerMcp f35de02](https://github.com/Dizory/MachineMakerMcp/commit/f35de02b46dd7dc39f86c58a541f90d57059cc62) появился `inspect_milling_equipment`. [Оба пути и выбор ветви](contracts/equipment/README.md) на 19.11.0 и 20.4.1 совпали с [данными Андрея](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7710264058). На синтетическом примере проверены другие имена, порядок ветвей и матрицы. Разобраны только декларации XML. Применение смещения основания в MachineCore и движение в CAM требуют отдельных проверок.
 
+[В 12 синтетических опытах](contracts/equipment/README.md#синтетическая-проверка-двух-маршрутов) в MachineCore 19 и 20 встроенный селектор следовал Matrix основания, а отдельная зарегистрированная ветвь следовала TransformData. У обеих схем одинаковая исходная точка крепления. Штатный XML и движения в CAM в этот опыт не входили.
+
 ## MM-09 · [Размеры и рёбра вхождений STEP](contracts/layout/README.md#размеры-и-рёбра-вхождений-step)
+
+Андрей независимо подтвердил [направления рёбер при развороте крышки](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7710416612) и [обе нормали грани №60](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7710563924).
 
 [MachineMakerMcp 2d88771](https://github.com/Dizory/MachineMakerMcp/commit/2d88771433352bb6d90390f0143234d86824f4fc) добавляет `inspect_step_facet_metrics`. До записи OSD можно проверить габариты, площадь, ориентацию рёбер и знаковый объём каждой копии детали. Через stdio проверены шесть сборок и два отказа без установки MachineMaker. У призмы без крышки и у призмы с перевёрнутой крышкой объём отсутствует. Прошли 701 тест .NET в каждой из двух конфигураций и 137 тестов Python. Загрузка моделей в CAM и движения здесь не проверялись.
 
