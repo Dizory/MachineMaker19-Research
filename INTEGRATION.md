@@ -31,7 +31,7 @@
 
 ## [Обмен OSD с SolidCraft](contracts/osd-exchange/README.md)
 
-В [MachineMakerMcp aa8b539](https://github.com/Dizory/MachineMakerMcp/commit/aa8b539bacfc8daed8ef15724d35fd7f519568f0) доступен `compare_osd_placement`. Через адаптер в Research проверены SolidCraft CLI 0.64.0, оба плагина из выпуска Андрея v0.4.1 и sprutcam-osd-skill 1eedf88. Исходники и готовые пакеты внешних проектов остаются у их авторов. После экспорта куба границы совпали, 60 записей Snap потеряны. Результаты отправляются в новый каталог для проверки. Пустая ось сохранена без CAD. [Распределение независимых проверок предложено](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7710507499).
+В [MachineMakerMcp a61eb68](https://github.com/Dizory/MachineMakerMcp/commit/a61eb684cd621cc22ba88b0c53628ccd8cd710b2) восемь встроенных операций OSD работают без плагинов, Python и запуска CAD. Проверены чтение и запись, перенос, срез, обмен одной сеткой с .sc, ссылки XML и пакет с пустой осью. При точном совпадении размещённой сетки и наличии проверенного оригинала восстановлены все байты, включая Snap. При пересборке геометрии привязки теряются. [Андрей подтвердил все 12 позиций](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7711023561) и [разрешил использование своего кода указанной ревизии](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7711163456). Прежний внешний адаптер оставлен в истории.
 
 ## MM-10 · Сменное оборудование
 
