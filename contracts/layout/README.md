@@ -1099,6 +1099,12 @@ python -B -O tools/verify_assembly_draft_mcp.py $server $installation20 $cam20 -
 
 После EOF и удаления рабочего каталога с исходниками повторили проверку геометрии, `inventory` и AxisY на перенесённых копиях в другом сеансе без установки. На каждой версии отдельно прошла вложенная сборка с пустой X, пятью Fixed и BMP. Без разрешения пустой X запись отклонена. Сборка Release без предупреждений, по 152 теста .NET на установку и 135 тестов Python. Это проверка статической схемы с чтением MachineCore. CAM и редактор не запускались.
 
+#### Независимая сверка черновика и зависимость от UnityPy
+
+[Андрей (@anzory) проверил на версии 20](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7702673216) [MCP bf30940](https://github.com/Dizory/MachineMakerMcp/commit/bf30940c260d6b3da5722413cd3543759277fbec) и [Research 99541d4](https://github.com/Dizory/MachineMaker19-Research/commit/99541d43b0399d51f86c8b8fa771cd85d22eeed6). SHA-256 OSDMaker.dll совпал с нашей 20.4.1. Подтверждены импорт и перенос, шесть подтверждений единиц для пяти входов, смена хеша манифеста в обе стороны и отказы при подменах OSD. Устаревший хеш дал `LAYOUT_MANIFEST_MISMATCH` и при проверке привязок, и при локализации. С актуальным хешем обе проверки прошли.
+
+Для дополнительной проверки черновика Андрей перенёс импорт отсутствующего UnityPy в `identify` и получил 0 мм между CD и DC. Мы воспроизвели ошибку загрузки `verify_assembly_draft_mcp` без UnityPy и [отложили подключение зависимости](../../tools/verify_editor_version.py) до чтения PlayerSettings. С заблокированным импортом UnityPy на 20.4.1 прошли пять переносов и вложенная сборка с пустой X, пятью Fixed и BMP. Разница CD и DC равна 0 мм. Отдельно с UnityPy метод `identify` подтвердил версии 19.0.0.5 и 20.0.1.7.
+
 ### Две копии подсборки STEP
 
 В [генераторе](../../tools/step_pair.py) вызов `step_assembly(nested=True)` создаёт Twin с двумя вхождениями C и D одной подсборки Pair в миллиметрах. Внутри Pair прежние A и B с одним определением Wedge. SHA-256 исходных 4998 байт равен `8bae99c6ddae43a9904cf45b4a56e4a44ee44e2850f580bfe159c07ef1dff4fa`.

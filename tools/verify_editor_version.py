@@ -5,14 +5,18 @@ import json
 from pathlib import Path
 import sys
 
-from decompile_install import CACHE
 from verify_machine_card import EXAMPLE, verify
-
-sys.path.insert(0, str(CACHE / "tools/unity-python"))
-import UnityPy
 
 
 def identify(installation):
+    # Draft checks reuse check_version without reading Unity PlayerSettings.
+    from decompile_install import CACHE
+
+    unity_path = str(CACHE / "tools/unity-python")
+    if unity_path not in sys.path:
+        sys.path.insert(0, unity_path)
+    import UnityPy
+
     folder = installation / "MachineMaker_Data"
     raw = (folder / "globalgamemanagers").read_bytes()
     hashes = {"globalManagersSha256": sha256(raw).hexdigest(),
