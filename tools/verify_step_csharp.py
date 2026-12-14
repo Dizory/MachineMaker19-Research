@@ -42,7 +42,7 @@ def build(root, *, controls=False):
     return (root / "bin/Release/net10.0/PairProbe.dll").resolve(strict=True)
 
 
-def run(worker, version, root, source, invalid=False):
+def run(worker, version, root, source, invalid=False, *, twin=False):
     root.mkdir()
     scratch = root / "tmp"
     scratch.mkdir()
@@ -50,7 +50,8 @@ def run(worker, version, root, source, invalid=False):
     folder.mkdir()
     cad = folder / "pair.step"
     cad.write_bytes(source)
-    result = subprocess.run(["dotnet", worker, version], cwd=folder, capture_output=True, timeout=60,
+    command = ["dotnet", worker, version] + (["twin"] if twin else [])
+    result = subprocess.run(command, cwd=folder, capture_output=True, timeout=60,
                             env=dict(os.environ, TEMP=str(scratch), TMP=str(scratch), TMPDIR=str(scratch)))
     if cad.read_bytes() != source:
         raise ValueError("Input changed")
@@ -64,21 +65,63 @@ def run(worker, version, root, source, invalid=False):
     return cad
 
 
-def verify(server, version, cad):
+def read_export(cad, count):
     out = cad.parent / "export"
     tree = out / "pair.step.JSON"
     path = out / "pair.mm.json"
-    before = snapshot(cad.parent)
     data = json.loads(path.read_bytes())
     report = dict(nodes=[], logs=[], errors=[], ch=[])
     audit_logs(cad, out, report)
     files = audit_tree(tree, report)
-    if (data != manifest(tree, report, files, model_path) or data["diagnostics"]
+    if (len(files) != count or data != manifest(tree, report, files, model_path) or data["diagnostics"]
             or data["units"] != "unknown" or data["schema"] != "mm.assembly/1"):
         raise ValueError("Different interpretations of the same native export")
+    return path, data, report
+
+
+def inspect_exchange(send, path, data):
+    out = path.parent
+    inspection = call(send, "inspect_assembly", dict(path=str(path)))
+    if (inspection["schema"] != "mm.inspection/1" or not inspection["complete"]
+            or inspection["diagnostics"] or inspection["nodes"] != data["nodes"] or inspection["units"] != "unknown"
+            or [(r["path"], r["status"], r["ch"]) for r in inspection["models"]]
+            != [(r["path"], "ok", "not_requested") for r in data["models"]]):
+        raise ValueError("MCP inspection failed")
+    for item in inspection["models"]:
+        decoded, _, _ = decode((out / item["path"]).read_bytes())
+        for key in ("vertices", "normals", "groups", "lines", "snaps"):
+            if item["mesh"][key] != decoded[key.capitalize()]:
+                raise ValueError(f"Different MCP mesh count for {key}")
+
+
+def inspect_layout(send, path, rows, *, fixed=False):
+    layout = dict(nodes=load(EXAMPLE / "nested-job.json")["layout"]["nodes"],
+                  bindings=[dict(nodeId=r["nodeId"], target=r["target"]) for r in reversed(rows)],
+                  manifestSha256=sha256(path.read_bytes()).hexdigest())
+    args = dict(path=str(path), layout=layout)
+    if call(send, "preview_machine_layout", args)["assignments"] != rows:
+        raise ValueError("Incorrect preview")
+    inspected = call(send, "inspect_machine_layout", args)
+    if (inspected["units"] != "unknown" or inspected["millimetresDeclared"] or inspected["diagnostics"]
+            or not inspected["assemblyComplete"] or not inspected["geometryChecked"]
+            or inspected["assignments"] != [dict(r, status="ok") for r in rows]):
+        raise ValueError("Incorrect layout or units")
+    base = dict(frame="Base", units="mm",
+                placements=[dict(nodeId=r["nodeId"], matrixRowMajor=IDENTITY) for r in rows])
+    poses = dict(args, basePoses=base)
+    if fixed:
+        poses["fixedNodeIds"] = [r["nodeId"] for r in rows]
+    call(send, "localize_milling_poses", poses, "POSE_UNITS")
+    return args
+
+
+def verify(server, version, cad):
+    before = snapshot(cad.parent)
+    path, data, report = read_export(cad, 2)
+    out = path.parent
     expected = {"19": (4, 536, 12, 0, 4), "20": (6, 3587, 24, 28, 10)}[version]
     nodes = [node for node in data["nodes"] if node["model"] is not None]
-    if len(nodes) != 2 or len(files) != 2:
+    if len(nodes) != 2:
         raise ValueError("Incomplete pair")
     for index, (node, item) in enumerate(zip(nodes, data["models"], strict=True)):
         if node["model"] != item["path"] or item["ch"] != "not_requested":
@@ -88,33 +131,10 @@ def verify(server, version, cad):
             raise ValueError("Wrong content or geometry")
     installation = Path(os.environ["ProgramData"]) / f"Sprut Technology/SprutCAM/Version {version}/MachineMaker"
     with stdio_session(server, installation, timeout=60) as send:
-        inspection = call(send, "inspect_assembly", dict(path=str(path)))
-        if (inspection["schema"] != "mm.inspection/1" or not inspection["complete"]
-                or inspection["diagnostics"] or inspection["nodes"] != data["nodes"] or inspection["units"] != "unknown"
-                or [(r["path"], r["status"], r["ch"]) for r in inspection["models"]]
-                != [(r["path"], "ok", "not_requested") for r in data["models"]]):
-            raise ValueError("MCP inspection failed")
-        for item in inspection["models"]:
-            decoded, _, _ = decode((out / item["path"]).read_bytes())
-            for key in ("vertices", "normals", "groups", "lines", "snaps"):
-                if item["mesh"][key] != decoded[key.capitalize()]:
-                    raise ValueError(f"Different MCP mesh count for {key}")
+        inspect_exchange(send, path, data)
         rows = [dict(nodeId=n["id"], target=t, model=n["model"]) for n, t in zip(nodes, "XZ", strict=True)]
-        layout = dict(nodes=load(EXAMPLE / "nested-job.json")["layout"]["nodes"],
-                      bindings=[dict(nodeId=r["nodeId"], target=r["target"]) for r in reversed(rows)],
-                      manifestSha256=sha256(path.read_bytes()).hexdigest())
-        args = dict(path=str(path), layout=layout)
-        if call(send, "preview_machine_layout", args)["assignments"] != rows:
-            raise ValueError("Incorrect preview")
-        inspected = call(send, "inspect_machine_layout", args)
-        if (inspected["units"] != "unknown" or inspected["millimetresDeclared"] or inspected["diagnostics"]
-                or not inspected["assemblyComplete"] or not inspected["geometryChecked"]
-                or inspected["assignments"] != [dict(r, status="ok") for r in rows]):
-            raise ValueError("Incorrect layout or units")
-        base = dict(frame="Base", units="mm",
-                    placements=[dict(nodeId=r["nodeId"], matrixRowMajor=IDENTITY) for r in rows])
-        call(send, "localize_milling_poses", dict(args, basePoses=base), "POSE_UNITS")
-        wrong = dict(layout, manifestSha256=sha256(cad.read_bytes()).hexdigest())
+        args = inspect_layout(send, path, rows)
+        wrong = dict(args["layout"], manifestSha256=sha256(cad.read_bytes()).hexdigest())
         call(send, "preview_machine_layout", dict(args, layout=wrong), "LAYOUT_MANIFEST_MISMATCH")
     if before != snapshot(cad.parent):
         raise ValueError("Verification changed files")

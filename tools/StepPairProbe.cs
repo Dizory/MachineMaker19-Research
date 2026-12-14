@@ -1,4 +1,4 @@
-// Research-only x64 worker. Only the exact generated pair.step is accepted.
+// Research-only x64 worker for the pinned Pair and nested Twin STEP controls.
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -8,6 +8,8 @@ using System.Text.RegularExpressions;
 internal static class StepPairProbe
 {
     private const string PairDigest = "ba441a7c8096fdaf5e0a82a1860688ba11be547af091eb50131e10b2ef5db2e0";
+    private const string TwinCD = "8bae99c6ddae43a9904cf45b4a56e4a44ee44e2850f580bfe159c07ef1dff4fa";
+    private const string TwinDC = "4c2e763240e47b81ec93aa621cd5a10544b3a0da5eac1bced3114508ffd57a54";
     private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
@@ -110,7 +112,7 @@ internal static class StepPairProbe
         }
     }
 
-    private static void Manifest(string folder, string output)
+    private static void Manifest(string folder, string output, int modelCount, int nodeCount)
     {
         var models = new Dictionary<string, FileInfo>(StringComparer.Ordinal);
         var ordered = new List<FileInfo>();
@@ -134,19 +136,19 @@ internal static class StepPairProbe
                 if (dir == folder && f.Name == "pair.step") continue;
                 if (logs.Contains(f.Name)) messages.Add(f);
                 else if (dir == output && f.Name == "pair.step.JSON") tree = f;
-                else if (dir == output && models.Count < 2 && Regex.IsMatch(f.Name, @"\A[0-9a-f]{32}\.OSD\z"))
+                else if (dir == output && models.Count < modelCount && Regex.IsMatch(f.Name, @"\A[0-9a-f]{32}\.OSD\z"))
                     models.Add(f.Name, f);
                 else throw new InvalidDataException("Unexpected converter output");
             }
         }
-        if (tree is null || models.Count != 2) throw new InvalidDataException("Incomplete pair");
+        if (tree is null || models.Count != modelCount) throw new InvalidDataException("Incomplete pair");
         var source = new UTF8Encoding(false, true).GetString(Read(tree));
         using var json = JsonDocument.Parse(source.StartsWith('\uFEFF') ? source[1..] : source,
             new JsonDocumentOptions { MaxDepth = 16, AllowDuplicateProperties = false });
         var nodes = new List<object>();
         void Visit(JsonElement entry, string id, string? parent)
         {
-            if (nodes.Count >= 6 || entry.ValueKind != JsonValueKind.Object ||
+            if (nodes.Count >= nodeCount || entry.ValueKind != JsonValueKind.Object ||
                 entry.EnumerateObject().Any(p => p.Name is not ("Name" or "Model" or "Items")))
                 throw new InvalidDataException("Unexpected tree");
             string? name = entry.GetProperty("Name").GetString();
@@ -165,7 +167,7 @@ internal static class StepPairProbe
             foreach (var child in children.EnumerateArray()) Visit(child, $"{id}/Items/{index++}", id);
         }
         Visit(json.RootElement, "", null);
-        if (models.Count != 0 || nodes.Count is not (4 or 6)) throw new InvalidDataException("Unexpected pair shape");
+        if (models.Count != 0 || nodes.Count != nodeCount) throw new InvalidDataException("Unexpected pair shape");
         foreach (var log in messages.OrderBy(f => f.DirectoryName == folder ? 0 : 1)
                      .ThenBy(f => f.Name, StringComparer.OrdinalIgnoreCase))
             CollectErrors(log, diagnostics);
@@ -180,26 +182,31 @@ internal static class StepPairProbe
     private static int Main(string[] args)
     {
         if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64 ||
-            args.Length != 1) return 2;
+            args is not ([_] or [_, "twin"])) return 2;
         try
         {
             string folder = Environment.CurrentDirectory;
             string input = Path.Combine(folder, "pair.step");
-            if (new FileInfo(input).Length != 3757 || Digest(Read(new FileInfo(input))) != PairDigest)
+            bool twin = args.Length == 2;
+            var source = new FileInfo(input);
+            if (source.Length != (twin ? 4998 : 3757) ||
+                (twin ? Digest(Read(source)) is not (TwinCD or TwinDC) : Digest(Read(source)) != PairDigest))
                 throw new InvalidDataException("Expected private pair fixture");
 #if PAIR_TEST
             // Only compiled by the temporary controls project. Never load a converter in replay mode.
-            if (args[0] == "replay")
+            if (args is ["replay19" or "replay20"])
             {
-                Manifest(folder, Path.Combine(folder, "export"));
+                Manifest(folder, Path.Combine(folder, "export"), 2, args[0] == "replay19" ? 4 : 6);
                 return 0;
             }
 #endif
+            if (args[0] is not ("19" or "20")) return 2;
             if (Directory.EnumerateFileSystemEntries(folder).Count() != 1)
                 throw new InvalidDataException("Expected private pair fixture");
             string output = Directory.CreateDirectory(Path.Combine(folder, "export")).FullName;
             ConvertPair(args[0], input, output);
-            Manifest(folder, output);
+            int nodeCount = twin ? (args[0] == "19" ? 10 : 14) : (args[0] == "19" ? 4 : 6);
+            Manifest(folder, output, twin ? 4 : 2, nodeCount);
             return 0;
         }
         catch (Exception e)

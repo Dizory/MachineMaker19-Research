@@ -48,7 +48,7 @@ def replay(worker, folder, failure=None, lock=None):
     before = snapshot(folder)
     path = folder / "export/pair.mm.json"
     with locked(lock) if lock else nullcontext():
-        result = subprocess.run(["dotnet", worker, "replay"], cwd=folder, capture_output=True, timeout=15)
+        result = subprocess.run(["dotnet", *worker], cwd=folder, capture_output=True, timeout=15)
     after = snapshot(folder)
     if failure:
         if result.returncode != 1 or failure.encode() not in result.stderr or after != before or path.exists():
@@ -167,6 +167,7 @@ def negative(worker, source, root):
 def controls(worker, server, version, source, root):
     before = snapshot(source)
     root.mkdir()
+    worker = (worker, "replay" + version)
     negative(worker, source, root)
     installation = Path(os.environ["ProgramData"]) / f"Sprut Technology/SprutCAM/Version {version}/MachineMaker"
     with stdio_session(server, installation, timeout=60) as send:
