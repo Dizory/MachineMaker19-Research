@@ -157,6 +157,10 @@
 
 [Диагностика линий через MCP](contracts/layout/README.md#диагностика-линий-через-mcp) в [423707f](https://github.com/Dizory/MachineMakerMcp/commit/423707fa07811760ca3a9c977be0ccfcbfebc197) сверена с Python на 734 и 745 OSD. На каждой установке пройдены 36 тестов Release, 31 синтетический отчёт и 12 отказов. Проверки экспорта, пустых осей и черновиков с линиями прошли повторно. Прошли 46 тестов Python.
 
+## MM-08 · Ручная B в Swiss Type A (X2 - Y)
+
+В [MCP 0e5d3ac](https://github.com/Dizory/MachineMakerMcp/commit/0e5d3ace966950fd4662ae325a2547525e8ba95d) инструмент `preview_swiss_manual_b` возвращает статические преобразования неподвижной и поворотной частей в X1. [Протокол и команда проверки](contracts/swiss/MM-08.md#предпросмотр-двух-частей-блока-на-x1-через-mcp) разделяют сверку с двумя сериями MachineCore и расчёт встречного гнезда. Генерация схемы автомата и проверка движений в эту задачу не входят.
+
 ## MM-07 · Первый пример для автономной справки
 
 В [проверке PR №5](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7676611979) оба образца ответов соответствуют теме `osd.no_primitives` редакции 1 из `81535d455b20fa839ee65c6b85d9294a1b62b366`. Сверены поля списка, полный объект и точный поиск по коду. [Автор anzory разрешил](https://github.com/Dizory/MachineMaker19-Research/pull/5#issuecomment-7676657935) включать в MachineMakerMcp и sprutcam-mm только этот файл без изменений, с указанием авторства, ID, редакции и ссылки на исходный файл.
