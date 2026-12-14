@@ -103,7 +103,51 @@ def check_geometry(send, installation, layout):
     print("MM-09 geometry passed: six states, two model paths and three occurrences")
 
 
-def verify(server, cases=(), rejections=(), installation=None):
+def check_placements(send, manifest, layout):
+    poses = load(EXAMPLE / "poses.json")
+    expected = load(EXAMPLE / "placed.json")
+
+    def check(data, code=None, path=manifest):
+        args = dict(path=str(path), layout=layout, poses=data)
+        result = send("tools/call", dict(name="preview_machine_placements", arguments=args))
+        text = result["content"][0]["text"]
+        if code is not None:
+            if not result.get("isError") or text.rsplit(": ", 1)[-1] != code:
+                raise ValueError(f"Expected {code}, got {text[:160]}")
+        elif result.get("isError"):
+            raise ValueError(text[:160])
+        else:
+            compare(expected, json.loads(text))
+
+    check(poses)
+    for code, mutate in (
+        ("POSE_FORMAT", lambda p: p.update(extra=True)),
+        ("POSE_UNITS", lambda p: p.update(units="unknown")),
+        ("POSE_SOURCE", lambda p: p["placements"][0].update(nodeId="/Items/0")),
+        ("POSE_INCOMPLETE", lambda p: p["placements"].pop()),
+        ("POSE_DUPLICATE", lambda p: p["placements"].append(p["placements"][0])),
+    ):
+        data = deepcopy(poses)
+        mutate(data)
+        check(data, code)
+    for index, value in ((2, -1), (2, 1.01), (0, 0.1), (12, 1), (15, 0), (0, 1e300)):
+        data = deepcopy(poses)
+        data["placements"][0]["matrixRowMajor"][index] = value
+        check(data, "POSE_MATRIX")
+    data = deepcopy(poses)
+    data["placements"][0]["matrixRowMajor"].pop()
+    check(data, "POSE_MATRIX")
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "unknown.mm.json"
+        doc = load(manifest)
+        doc["units"] = "unknown"
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        check(poses, "POSE_UNITS", path)
+    check(poses)
+    print("MM-09 placements passed: three poses, 13 rejections and recovery")
+
+
+def verify(server, cases=(), rejections=(), installation=None, placements=False):
     manifest = EXAMPLE / "example.mm.json"
     layout = load(EXAMPLE / "layout.json")
     expected = load(EXAMPLE / "expected.json")
@@ -131,6 +175,8 @@ def verify(server, cases=(), rejections=(), installation=None):
             check(source, load(plan), code=code)
         if rejections:
             check(manifest, layout, answer=expected)
+        if placements:
+            check_placements(send, manifest, layout)
         if installation:
             check_geometry(send, installation, layout)
     print(f"MM-09 passed: shared example, six errors, recovery, "
@@ -140,6 +186,7 @@ def verify(server, cases=(), rejections=(), installation=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
+    parser.add_argument("--placements", action="store_true", help="Check local poses and rejection codes")
     parser.add_argument("--installation", type=Path, help="MachineMaker directory for local OSD checks")
     parser.add_argument("--case", nargs=3, action="append", default=[],
                         metavar=("MANIFEST", "LAYOUT", "EXPECTED"))
@@ -147,4 +194,4 @@ if __name__ == "__main__":
                         metavar=("MANIFEST", "LAYOUT", "ERROR_CODE"))
     args = parser.parse_args()
     verify(args.server.resolve(strict=True), args.case, args.reject,
-           args.installation.resolve(strict=True) if args.installation else None)
+           args.installation.resolve(strict=True) if args.installation else None, args.placements)
