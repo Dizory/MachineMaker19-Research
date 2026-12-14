@@ -20,7 +20,7 @@ PINS = {
 }
 
 
-def prepare(server: Path, version: str, root: Path):
+def prepare(server: Path, version: str, root: Path, cases=CASES):
     """Stage two verified OSDs and return their bytes, occurrences, and placements by angle."""
     if version not in VERSIONS:
         raise ValueError(f"Unsupported fixture version: {version!r}")
@@ -61,7 +61,7 @@ def prepare(server: Path, version: str, root: Path):
                 raise ValueError(f"{filename} differs from the byte oracle or published SHA-256")
             inputs[parent] = actual
 
-        for initial, design in CASES:
+        for initial, design in cases:
             pose_request = dict(request, setup=setup(initial, design))
             preview = call(send, PREVIEW, pose_request)
             verify_preview(deepcopy(preview), pose_request, nodes, images, files,

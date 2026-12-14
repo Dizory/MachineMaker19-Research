@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from swiss_facet_inputs import MANIFEST_SHA, PINS, SOURCE, prepare
-from swiss_pair_images import CASES
+from swiss_pair_images import CASES as SAVED_CASES
 from verify_base_points import saved_points
 from verify_layout import compare
 from verify_milling_worker import split_pose
@@ -19,19 +19,23 @@ from verify_swiss_facet_core import check_inputs, preview_groups
 from verify_swiss_facet_mcp import FRAME, fixtures
 from verify_swiss_grouped_mcp import EDITOR_VERSIONS
 from verify_swiss_local_reference import reference
-from verify_swiss_manual_b_mcp import IDENTITY, check_matrix, setup
+from verify_swiss_manual_b_mcp import IDENTITY, check_matrix, multiply, rotate_about_center, setup
 from verify_swiss_placements_mcp import check_point, transform_point
 
 
 TOOL = "create_swiss_facet_draft"
 PROFILE = "SWISS_DRAFT_PROFILE"
+CASES = SAVED_CASES + (
+    (0, 90), (90, 45), (12.5, 73.75), (45.25, 12.5), (0.0625, 0), (89.9375, 89.9375),
+)
+LOSSY_ANGLES = (0.1, 0.0009765625, 89.9990234375)
 SAVED_PINS = {
     "AxisX1": "4d9e6fcd445441e2164bd8aa1ece428f195ca894b6a9482e569225ff91c6fb99",
     "AxisB": "59c1c591309373e539a2670fe82947147e78a991cec549fcfe661fa2c9a7e039",
 }
 
 
-def check_draft(send, root, scratch, request, inputs, occurrences, points, axis_b, version, seen):
+def check_draft(send, root, scratch, request, inputs, occurrences, points, parents, version, seen):
     files_before, paths_before = inventory(root)
     result = call(send, TOOL, request)
     images, listed = result.pop("images"), result.pop("inventory")
@@ -50,11 +54,17 @@ def check_draft(send, root, scratch, request, inputs, occurrences, points, axis_
                  temporary=True, id=xml.stem, guid=guid, xmlPath=str(xml), editorVersion=editor_version,
                  editorVersionStatus="written", restoredBlockEnabled=dict(x1Turn=False, bTools1=False),
                  editorVerified=False, camVerified=False, motionChecked=False, chChecked=False), result)
-    check_xml(xml, request["setup"], editor_version, guid, seen)
+    value = request["setup"]
+    effective, center = check_xml(xml, value, editor_version, guid, seen)
+    axis_b = multiply(rotate_about_center(effective, center), parents[0, 0])
+    angles = value["initialDeg"], value["designDeg"]
+    if angles in parents:
+        check_matrix(axis_b, parents[angles], f"{xml} AxisB in X1")
 
     files = {xml.name: xml.read_bytes()}
     if not isinstance(images, list):
         raise ValueError("Expected a list of Swiss facet images")
+    checked = 0
     for (branch, parent), row in zip(PARENTS.items(), images, strict=True):
         name = f"Images/{parent}.osd"
         image = directory / name
@@ -74,7 +84,11 @@ def check_draft(send, root, scratch, request, inputs, occurrences, points, axis_
                      sha256=SAVED_PINS[parent], triangleCount=len(points[parent]) // 3), metadata)
         to_x1 = IDENTITY if branch == "fixed" else axis_b
         for index, (saved, wanted) in enumerate(zip(saved_points(raw, []), points[parent], strict=True)):
-            check_point(transform_point(to_x1, saved), wanted, f"{parent} X1 vertex {index}")
+            actual = transform_point(to_x1, saved)
+            check_point(actual, wanted, f"{angles} {parent} X1 vertex {index}")
+            checked += len(actual)
+    if checked != 108:
+        raise ValueError(f"{angles}: expected 108 ordered X1 coordinates, checked {checked}")
 
     items = [dict(path=name, size=len(files[name]), sha256=digest(files[name])) for name in sorted(files)]
     compare(dict(schema="mm.swiss-files/1", files=items), listed)
@@ -98,10 +112,15 @@ def check_rejections(send, root, source, request):
         (dict(assemblyToX1=dict(FRAME, matrixRowMajor=shifted)), PROFILE),
         (dict(bindings=[dict(row, branch=branch) for row, branch in
                         zip(bindings, ("rotating", "fixed", "rotating"), strict=True)]), PROFILE),
-        (dict(setup=setup(90, 45)), PROFILE),
     ):
         call(send, TOOL, dict(request, **changes), error)
         unchanged(root, before)
+
+    for rejected, error in ((LOSSY_ANGLES, "SWISS_ANGLE_PRECISION"), ((-1, 91), PROFILE)):
+        for angle in rejected:
+            for value in (setup(angle, 0), setup(0, angle)):
+                call(send, TOOL, dict(request, setup=value), error)
+                unchanged(root, before)
 
     fixture, = [entry for entry in fixtures("mm", 1) if entry[0] == "pair-distinct"]
     _, raw, definition, occurrence_ids, parts = fixture
@@ -122,7 +141,7 @@ def check_rejections(send, root, source, request):
 
 
 def verify(server, version, root):
-    inputs, occurrences, previews = prepare(server, version, root)
+    inputs, occurrences, previews = prepare(server, version, root, cases=CASES)
     check_inputs(root, inputs)
     work, scratch = root / "STEP inputs", root / "server temp"
     source = work / "pair-distinct.step"
@@ -147,9 +166,9 @@ def verify(server, version, root):
             args = dict(request, setup=setup(*angles), bindings=ordered_bindings)
             points = preview_groups(occurrences, previews[angles])
             expected = check_draft(send, root, scratch, args, inputs, occurrences, points,
-                                   parents[angles], version, seen)
+                                   parents, version, seen)
     unchanged(root, expected)
-    print(version, len(seen), "Swiss facet drafts verified and preserved after EOF")
+    print(version, len(seen), "Swiss facet drafts, 108 X1 coordinates each, preserved after EOF")
 
 
 if __name__ == "__main__":
