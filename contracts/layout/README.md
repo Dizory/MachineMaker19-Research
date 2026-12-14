@@ -1062,6 +1062,22 @@ python -B tools/verify_nested_layout.py $server $installation $camExe
 
 Для старого режима Base совпали 96 элементов матриц и 10 отказов на каждой версии. В прежнем вложенном черновике сохранились восемь изображений, включая пустую X, и пять Fixed. По 252 координатам вершин ошибка меньше 4 × 10⁻¹⁵ мм. Новые точки через stdio пока не принимаются.
 
+### Проверка исходных поз через stdio
+
+[Андрей подтвердил разделение assemblyPoses и poses](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7697473997) и независимо проверил первую пару с поворотом +90° под Z. У него на синтетическом треугольнике в MachineCore 19 и 20 совпали все 18 координат. Повторное чтение семи матриц механизма он проверил в 20. Контроль конфликта выполнялся отдельно от sprutmm. В той версии CLI предварительная проверка без исходных поз принимала оба варианта, а запись отвергала обе повёрнутые матрицы.
+
+В [MCP 3077440](https://github.com/Dizory/MachineMakerMcp/commit/3077440a9c19e93d025cbfb26602a3d94440fd35) инструмент `localize_assembly_poses` принимает path, layout, referencePoints, assemblyPoses и при необходимости fixedNodeIds и локальные poses для сверки. План назначений берётся из [nested-job.json](nested-job.json), позы из [reference-nested.json](reference-nested.json), точки из [reference-points.json](reference-points.json). Проверка манифеста по layout.manifestSha256 предшествует расчёту. Локализация не читает OSD.
+
+Поле reference в результате содержит перенос AxisY, позиции Tool и Workpiece в Base при нулевых осях и единицы. В `check_milling_export` обязательны локальные poses. Для нового расчёта передайте также оба исходных аргумента referencePoints и assemblyPoses. Пропуск одного даёт REFERENCE_PAIR_REQUIRED. Несовпадение точек или поворота с локальными матрицами даёт REFERENCE_CONFLICT до чтения файлов изображений. MCP сравнивает все 16 значений точно. В независимой проверке Андрея был допуск 10⁻⁸. Воспроизводимые результаты совпадают на общих входах.
+
+```powershell
+python -B tools/verify_reference_mcp.py $server $installation
+```
+
+[Скрипт](../../tools/verify_reference_mcp.py) прошёл на 19.11.0 и 20.4.1. В первой паре локальный перенос Z равен (15, −9, 20), контрольная точка в Base равна (12, −7, 25). Повторное вычитание даёт (−110, 31, −505) и (−113, 33, −500), как в независимом расчёте. Оба инструмента отвергли повторный сдвиг, прежние позы шаблона, изменённый поворот и отдельную ошибку только в позе пустой X. Для обеих пар совпали восемь поз, пять Fixed и карточка. Проверены пропущенный OSD, явный null, дубликаты ключей, смена манифеста и повторный запрос после ошибок.
+
+В этом коммите `create_milling_draft` при передаче любого нового поля через stdio отказывает с REFERENCE_DRAFT_UNSUPPORTED. Передавать только пересчитанные poses для стандартной схемы нельзя. Без обоих полей продолжает действовать старый режим. На каждой установке прошли 58 тестов Release и повторные проверки карточки и манифеста. В Research прошли 93 теста Python.
+
 ### Версия редактора в новом черновике
 
 [Андрей (anzory) сообщил](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7696546582), что MachineMaker 20.0.1.7 не открыл его учебную схему без MachineMakerVersion при корректной сумме и открыл копию с меткой версии. У [fixed-x-mcp20](fixed-x-mcp20) и [card-selective20](card-selective20) этой метки нет. В [worker 766ac2d](https://github.com/Dizory/MachineMakerMcp/blob/766ac2d1022a206a64085dc4e43c6ced023bbdf5/src/MachineMakerMcp/MillingWorker.cs#L177) вызовы SaveMillingMachine и SaveToPath сами по себе её не создают.
