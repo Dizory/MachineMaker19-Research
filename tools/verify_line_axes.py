@@ -10,6 +10,7 @@ from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 from verify_layout import EXAMPLE, compare, load, stdio_session
+from verify_milling_files import verify_inventory
 from verify_milling_worker import IDENTITY, check_image, check_template
 
 
@@ -97,6 +98,7 @@ def verify(server, installation, cam_exe, blocks=False):
                         or result["imageCount"] != 1 or not result["readBack"]
                         or any(result[k] for k in ("camVerified", "motionChecked", "chChecked"))):
                     raise ValueError("Unexpected draft")
+                verify_inventory(result, ["Images/Y.osd"], False)
                 machine, = ET.parse(xml).getroot().findall("SCType[@Type='AbstractMachine']")
                 if (xml.stem != result["id"] or machine.get("ID") != result["id"]
                         or machine.find("GUID").get("DefaultValue") != result["guid"]):

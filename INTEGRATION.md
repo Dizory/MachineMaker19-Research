@@ -97,6 +97,8 @@
 
 Для [сверки файлов после переноса](contracts/layout/README.md#сверка-файлов-после-переноса) подготовлен отдельный список десяти файлов reference-mcp20. Прототип в Research обнаруживает потерю пустого OSD и замену одной Matrix без изменения размера. Проверены 11 копий и 115 тестов Python.
 
+В MCP ed2e3b0 [список выходных файлов](contracts/layout/README.md#список-выходных-файлов-в-mcp) выдаётся в `create_milling_draft.inventory`. Проверили 60 комплектов на двух версиях. [Андрей](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7699145847) независимо подтвердил три случая с пустой X, включая изменение двух байтов её Matrix.
+
 Для [версии редактора](contracts/layout/README.md#версия-редактора-в-новом-черновике) проверены PlayerSettings и штатная запись MachineCore на новых схемах. В локальных установках MachineMaker имеет версии 19.0.0.5 и 20.0.1.7. Восемь записей с чтением включают контроль без метки. В MCP 766ac2d метка ещё отсутствует. Открытие наших черновиков в интерфейсе пока не подтверждено.
 
 В [MCP f4b0967](https://github.com/Dizory/MachineMakerMcp/commit/f4b09671faab0633337851092ef62e1335c33f41) подключена справка [machine.editor_version редакции 1](https://github.com/anzory/MachineMaker19-Research/blob/444b783d02a4701551441825b43a06eefb01fc69/knowledge/topics/machine.editor_version.json) с [разрешения автора anzory](https://github.com/Dizory/MachineMaker19-Research/pull/11#issuecomment-7696694078). Все 12 файлов сверены с [единым набором e88cc29](https://github.com/anzory/MachineMaker19-Research/tree/e88cc299fe3577697fc207a66d701f2330d1ab6f/knowledge/topics) и ответами stdio. На обеих установках прошли по 48 тестов Release. Изменение касается только справки, генератором метки пока служит исследовательская проба.

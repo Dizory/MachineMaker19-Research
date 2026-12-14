@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 
 from verify_base_points import FACES, TOLERANCE, saved_points
 from verify_layout import EXAMPLE, load, stdio_session
+from verify_milling_files import verify_inventory
 from verify_milling_worker import check_image, split_pose
 from verify_nested_layout import EMPTY, POINTS, prepare
 from verify_reference_layout import localize, transform, verify_case
@@ -171,6 +172,7 @@ def verify(server, installation, cam):
                     call(WRITE, dict(request, poses=wrong), "REFERENCE_CONFLICT")
                 draft = call(WRITE, request)
                 verify_output(root, draft, sample, report["assignments"], raw, assembly, bmp)
+                verify_inventory(draft, [a["image"] for a in report["assignments"]], True)
                 check_draft(call, Path(draft["xml"]), sample)
         if originals != {p: p.read_bytes() for p in manifest.parent.rglob("*") if p.is_file()}:
             raise ValueError("Input changed")

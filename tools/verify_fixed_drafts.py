@@ -16,6 +16,7 @@ from verify_fixed_groups import inputs
 from verify_fixed_images import check_xml
 from verify_fixed_plan import plan_images
 from verify_layout import EXAMPLE, load, stdio_session
+from verify_milling_files import verify_inventory
 from verify_milling_worker import check_image, split_pose
 
 
@@ -87,6 +88,7 @@ def verify(server, installation, cam_exe, keep=None):
                 identities.update([result["id"], result["guid"]])
                 if stdio and any(result[k] for k in ("camVerified", "motionChecked", "chChecked")):
                     raise ValueError("Unexpected CAM claim")
+                verify_inventory(result, [r["image"] for r in routes], False)
                 machine, = ET.parse(xml).getroot().findall("SCType[@Type='AbstractMachine']")
                 if (xml.stem != result["id"] or machine.get("ID") != xml.stem
                         or machine.find("GUID").get("DefaultValue") != result["guid"]):

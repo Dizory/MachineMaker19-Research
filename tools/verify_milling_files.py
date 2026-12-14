@@ -134,6 +134,20 @@ def compare(root, saved):
     return dict(matches=not (missing or changed or extra), missing=missing, changed=changed, extra=extra)
 
 
+def verify_inventory(draft, images, card):
+    """Cross-check a private worker output against both the assignment plan and the actual bytes."""
+    xml = Path(draft["xml"])
+    inventory = validate(draft["inventory"])
+    expected = {xml.name, *images}
+    if card:
+        expected.add("Preview.bmp")
+    if (xml.name != draft["id"] + ".xml" or draft["readBack"] is not True
+            or len(expected) != 1 + draft["imageCount"] + int(card)
+            or [r["path"] for r in inventory["files"]] != sorted(expected)
+            or not compare(xml.parent, inventory)["matches"]):
+        raise ValueError("Unexpected draft inventory")
+
+
 def pinned():
     raw = (EXAMPLE / "reference-mcp20.sha256").read_bytes()
     if sha256(raw).hexdigest() != PINS:
