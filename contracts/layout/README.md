@@ -1027,6 +1027,25 @@ python -B tools/verify_reference_points.py $server $installation $camExe
 
 Для параметров осей (40, 30, −50) проверена только арифметика по направлениям из XML. CAM и редактор не запускались. Опыты не определяют положение торца или центра стола по геометрии произвольного станка.
 
+### Исходные точки для вложенной сборки
+
+Для [двух пар Андрея](reference-points.json) подготовили [входные матрицы и ожидаемые переносы](reference-nested.json). В примере выбран способ axes. Параметр assemblyPoses пока [предложен для обсуждения](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7697221494). Проверка выполняется в [Python](../../tools/verify_reference_layout.py). MCP 7112915 используется только для сверки назначений, плана изображений и прежнего расчёта из Base.
+
+1. Возьмите [манифест](nested.mm.json), а также layout, fixedNodeIds и allowEmptyAxes из [задания](nested-job.json). Прежние basePoses здесь не используются. Выберите пару referencePoints по номеру комментария. Входные матрицы описывают каждое вхождение сразу в assembly-zero, в миллиметрах, при нулевых осях и совпадающих направлениях координат.
+2. Сопоставьте вхождения по nodeId. Оставьте поворот без изменений. Из элементов 3, 7 и 11 вычтите spindleFace для Base и Z, tableCenter для X и Y. У дочерних Fixed действует та же поправка, что и у соответствующей оси. Поза изображения родителя не входит в цепочку.
+3. Сравните переносы с expectedLocalTranslations, верните все восемь поз в порядке манифеста. У X сохраните пустое прямое изображение с явным разрешением и два дочерних Fixed. Всего пять Fixed. Если поданы и локальные poses, сверьте все 16 чисел по каждому nodeId до записи.
+
+Для [первой пары Андрея](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7696807054) у ZPart36208970290A3E34 поворот +90° вокруг Z и локальный перенос (15, −9, 20). Контрольная точка (2, 3, 5) даёт (12, −7, 25) в Base. Это дополнительная точка, первая вершина slide.osd равна (1, 2, 3). На XPartC713CF9B4B007470 первая вершина попадает в (12, 34, 56) в сборке и в (−113, 94, −424) в Base для [второй пары Андрея](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7696838427).
+
+```powershell
+python -B tools/verify_reference_layout.py $server $installation
+python -B -m unittest discover -s tools -p "test_reference_layout.py"
+```
+
+Для каждой пары на 19.11.0 и 20.4.1 совпали восемь назначений и статусы изображений, включая EMPTY_AXIS. Для семи непустых вхождений проверили по четыре вершины расчётом. Из тех же поз в Base прежний localize_milling_poses дал семь отличающихся локальных матриц из восьми. Совпала только Base. Расчёт с исходными assemblyPoses отверг прежние локальные позы и повторное вычитание с REFERENCE_CONFLICT. При двойном сдвиге контрольная точка первой пары ушла бы в (−113, 33, −500).
+
+Если уже сдвинутые данные ошибочно подписаны как исходные и независимого образца нет, одна проверка матрицы такую ошибку не обнаружит. check_milling_export в 7112915 принимает корректно составленный план изображений без проверки нового начала координат. Запись этого вложенного примера с новыми точками через MCP пока не проверялась.
+
 ### Версия редактора в новом черновике
 
 [Андрей (anzory) сообщил](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7696546582), что MachineMaker 20.0.1.7 не открыл его учебную схему без MachineMakerVersion при корректной сумме и открыл копию с меткой версии. У [fixed-x-mcp20](fixed-x-mcp20) и [card-selective20](card-selective20) этой метки нет. В [worker 766ac2d](https://github.com/Dizory/MachineMakerMcp/blob/766ac2d1022a206a64085dc4e43c6ced023bbdf5/src/MachineMakerMcp/MillingWorker.cs#L177) вызовы SaveMillingMachine и SaveToPath сами по себе её не создают.

@@ -35,7 +35,7 @@ def pose(xyz, rotated=False):
     return matrix
 
 
-def prepare(ref, strategy, explicit=None):
+def joint_offsets(ref, strategy):
     if (not isinstance(ref, dict) or set(ref) != {"units", "frame", "spindleFace", "tableCenter"} or ref["units"] != "mm"
             or ref["frame"] != "assembly-zero" or strategy not in ("holders", "axes")):
         raise ValueError("REFERENCE_FORMAT")
@@ -44,11 +44,17 @@ def prepare(ref, strategy, explicit=None):
         if not isinstance(v, list) or len(v) != 3 or not all(type(x) in (float, int) and isfinite(x) for x in v):
             raise ValueError("REFERENCE_FORMAT")
     center = sub(table, face)
+    if not all(isfinite(x) for x in center):
+        raise ValueError("REFERENCE_FORMAT")
     # The Workpiece connector owns the entire offset serialized in its XML wrapper.
     if strategy == "holders":
-        joints = dict(Z=Z400, Y=ZERO, X=ZERO, Tool=sub(ZERO, Z400), Workpiece=center)
-    else:
-        joints = dict(Z=ZERO, Y=center, X=ZERO, Tool=ZERO, Workpiece=ZERO)
+        return dict(Z=Z400, Y=ZERO, X=ZERO, Tool=sub(ZERO, Z400), Workpiece=center)
+    return dict(Z=ZERO, Y=center, X=ZERO, Tool=ZERO, Workpiece=ZERO)
+
+
+def prepare(ref, strategy, explicit=None):
+    joints = joint_offsets(ref, strategy)
+    face = ref["spindleFace"]
     frames = {"Z": joints["Z"], "X": add(joints["Y"], joints["X"])}
     local = {"X": pose(sub(sub(ZERO, face), frames["X"])),
              "Z": pose(sub(sub((140, -49, 545), face), frames["Z"]), rotated=True)}
