@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from swiss_facet_inputs import MANIFEST_SHA, PINS, SOURCE, prepare
+from swiss_facet_inputs import DIMENSIONS, MANIFEST_SHA, PINS, SOURCE, prepare
 from swiss_pair_images import CASES as SAVED_CASES
 from verify_base_points import saved_points
 from verify_layout import compare
@@ -19,7 +19,7 @@ from verify_swiss_facet_core import check_inputs, preview_groups
 from verify_swiss_facet_mcp import FRAME, fixtures
 from verify_swiss_grouped_mcp import EDITOR_VERSIONS
 from verify_swiss_local_reference import reference
-from verify_swiss_manual_b_mcp import IDENTITY, check_matrix, multiply, rotate_about_center, setup
+from verify_swiss_manual_b_mcp import CENTER, IDENTITY, check_matrix, multiply, rotate_about_center, setup
 from verify_swiss_placements_mcp import check_point, transform_point
 
 
@@ -35,7 +35,8 @@ SAVED_PINS = {
 }
 
 
-def check_draft(send, root, scratch, request, inputs, occurrences, points, parents, version, seen):
+def check_draft(send, root, scratch, request, inputs, occurrences, points, parents, version, seen,
+                pins, saved_pins):
     files_before, paths_before = inventory(root)
     result = call(send, TOOL, request)
     images, listed = result.pop("images"), result.pop("inventory")
@@ -56,9 +57,11 @@ def check_draft(send, root, scratch, request, inputs, occurrences, points, paren
                  editorVerified=False, camVerified=False, motionChecked=False, chChecked=False), result)
     value = request["setup"]
     effective, center = check_xml(xml, value, editor_version, guid, seen)
-    axis_b = multiply(rotate_about_center(effective, center), parents[0, 0])
+    neutral_parent = list(parents[0, 0])
+    neutral_parent[3:12:4] = center
+    axis_b = multiply(rotate_about_center(effective, center), neutral_parent)
     angles = value["initialDeg"], value["designDeg"]
-    if angles in parents:
+    if center == CENTER and angles in parents:
         check_matrix(axis_b, parents[angles], f"{xml} AxisB in X1")
 
     files = {xml.name: xml.read_bytes()}
@@ -71,7 +74,7 @@ def check_draft(send, root, scratch, request, inputs, occurrences, points, paren
         if image.resolve(strict=True) != image or not image.is_file():
             raise ValueError(f"Expected a regular OSD: {image}")
         raw = files[name] = image.read_bytes()
-        if digest(raw) != SAVED_PINS[parent]:
+        if digest(raw) != saved_pins[parent]:
             raise ValueError(f"Unexpected saved SHA-256 for {parent}")
         input_body, input_matrix, input_offset = split_pose(inputs[parent])
         body, matrix, offset = split_pose(raw)
@@ -80,8 +83,8 @@ def check_draft(send, root, scratch, request, inputs, occurrences, points, paren
         check_matrix(matrix, input_matrix, f"{parent} saved matrix")
         metadata = dict(row)
         check_matrix(metadata.pop("localMatrixRowMajor"), input_matrix, f"{parent} reported matrix")
-        compare(dict(branch=branch, parentId=parent, model=name, sourceOsdSha256=PINS[parent],
-                     sha256=SAVED_PINS[parent], triangleCount=len(points[parent]) // 3), metadata)
+        compare(dict(branch=branch, parentId=parent, model=name, sourceOsdSha256=pins[parent],
+                     sha256=saved_pins[parent], triangleCount=len(points[parent]) // 3), metadata)
         to_x1 = IDENTITY if branch == "fixed" else axis_b
         for index, (saved, wanted) in enumerate(zip(saved_points(raw, []), points[parent], strict=True)):
             actual = transform_point(to_x1, saved)
@@ -107,8 +110,8 @@ def check_rejections(send, root, source, request):
     shifted[3] += 1
     for changes, error in (
         (dict(manifestSha256="0" * 64), "STEP_MANIFEST_MISMATCH"),
-        (dict(setup=setup(0, 0, center=[13.5, -25.25, 37.75])), PROFILE),
-        (dict(setup=setup(0, 0, thickness=11)), PROFILE),
+        (dict(setup=setup(0, 0, thickness=0)), PROFILE),
+        (dict(setup=setup(0, 0, thickness=-1)), PROFILE),
         (dict(assemblyToX1=dict(FRAME, matrixRowMajor=shifted)), PROFILE),
         (dict(bindings=[dict(row, branch=branch) for row, branch in
                         zip(bindings, ("rotating", "fixed", "rotating"), strict=True)]), PROFILE),
@@ -121,6 +124,17 @@ def check_rejections(send, root, source, request):
             for value in (setup(angle, 0), setup(0, angle)):
                 call(send, TOOL, dict(request, setup=value), error)
                 unchanged(root, before)
+
+    lossy = 0.0009765625
+    for axis in range(3):
+        center = CENTER.copy()
+        center[axis] = lossy
+        call(send, TOOL, dict(request, setup=setup(0, 0, center=center)), "SWISS_DIMENSION_PRECISION")
+        unchanged(root, before)
+    call(send, TOOL, dict(request, setup=setup(0, 0, thickness=lossy)), "SWISS_DIMENSION_PRECISION")
+    unchanged(root, before)
+    call(send, TOOL, dict(request, setup=setup(0, 0, center=[1e30, 0, 0])), "SWISS_DIMENSION_PRECISION")
+    unchanged(root, before)
 
     fixture, = [entry for entry in fixtures("mm", 1) if entry[0] == "pair-distinct"]
     _, raw, definition, occurrence_ids, parts = fixture
@@ -140,34 +154,53 @@ def check_rejections(send, root, source, request):
     unchanged(root, before)
 
 
-def verify(server, version, root):
-    inputs, occurrences, previews = prepare(server, version, root, cases=CASES)
-    check_inputs(root, inputs)
+def verify_profile(server, version, root, parents, seen, dimension=None):
+    root.mkdir()
+    if dimension is None:
+        center, thickness, cases = CENTER, 10, CASES
+        pins, saved_pins = PINS, SAVED_PINS
+    else:
+        center, thickness, angles, input_sha, saved_sha = dimension
+        cases = (angles,)
+        pins, saved_pins = dict(PINS, AxisB=input_sha), dict(SAVED_PINS, AxisB=saved_sha)
+    inputs, occurrences, previews = prepare(
+        server, version, root, cases=cases, center=center, thickness=thickness, pins=pins)
+    check_inputs(root, inputs, pins)
     work, scratch = root / "STEP inputs", root / "server temp"
     source = work / "pair-distinct.step"
     if digest(source.read_bytes()) != SOURCE:
         raise ValueError("Unexpected pair-distinct source SHA-256")
     bindings = [dict(nodeId=row["nodeId"], branch=row["branch"]) for row in occurrences]
     request = dict(path=str(source), sourceSha256=SOURCE, manifestSha256=MANIFEST_SHA,
-                   setup=setup(0, 0), assemblyToX1=FRAME, bindings=bindings)
+                   setup=setup(0, 0, center=center, thickness=thickness), assemblyToX1=FRAME,
+                   bindings=bindings)
     installation = Path(os.environ["ProgramData"]) / f"Sprut Technology/SprutCAM/Version {version}/MachineMaker"
     cam = Path(os.environ["ProgramFiles"]) / f"Sprut Technology/SprutCAM {version}/Bin64/sc.exe"
-    parents, _ = reference(version)
-    seen = set()
     with patch.dict(os.environ, MM_CAM_EXE=str(cam)), stdio_session(server, installation, work, scratch) as send:
         tool, = [entry for entry in send("tools/list", {})["tools"] if entry["name"] == TOOL]
         schema = tool["inputSchema"]
         if (tool.get("annotations", {}).get("readOnlyHint") is not False
                 or set(schema["required"]) != set(request) or set(schema["properties"]) != set(request)):
             raise ValueError(f"Unexpected {TOOL} schema or annotations")
-        check_rejections(send, root, source, request)
-        requests = [(angles, bindings) for angles in CASES] + [(CASES[0], bindings[::-1])]
+        requests = [(angles, bindings) for angles in cases]
+        if dimension is None:
+            check_rejections(send, root, source, request)
+            requests.append((CASES[0], bindings[::-1]))
         for angles, ordered_bindings in requests:
-            args = dict(request, setup=setup(*angles), bindings=ordered_bindings)
+            args = dict(request, setup=setup(*angles, center=center, thickness=thickness),
+                        bindings=ordered_bindings)
             points = preview_groups(occurrences, previews[angles])
             expected = check_draft(send, root, scratch, args, inputs, occurrences, points,
-                                   parents, version, seen)
+                                   parents, version, seen, pins, saved_pins)
     unchanged(root, expected)
+
+
+def verify(server, version, root):
+    parents, _ = reference(version)
+    seen = set()
+    verify_profile(server, version, root / "standard", parents, seen)
+    for index, dimension in enumerate(DIMENSIONS, start=1):
+        verify_profile(server, version, root / f"dimensions {index}", parents, seen, dimension)
     print(version, len(seen), "Swiss facet drafts, 108 X1 coordinates each, preserved after EOF")
 
 

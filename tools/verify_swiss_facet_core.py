@@ -19,11 +19,12 @@ from verify_swiss_placements_mcp import check_point, transform_point
 RANGES = (([68], "AxisX1", 0), ([73], "AxisB", 0), ([186], "AxisB", 4))
 
 
-def check_inputs(root, inputs):
+def check_inputs(root, inputs, pins=PINS):
     folder = root / "inputs"
-    if set(inputs) != set(PINS) or set(folder.iterdir()) != {folder / f"{parent}.osd" for parent in PINS}:
+    if set(inputs) != set(PINS) or set(pins) != set(PINS) or set(folder.iterdir()) != {
+            folder / f"{parent}.osd" for parent in PINS}:
         raise ValueError("Unexpected Swiss input set")
-    for parent, pin in PINS.items():
+    for parent, pin in pins.items():
         path = folder / f"{parent}.osd"
         if (path.resolve(strict=True) != path or not path.is_file() or path.stat().st_nlink != 1
                 or digest(inputs[parent]) != pin or path.read_bytes() != inputs[parent]):

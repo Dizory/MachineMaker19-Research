@@ -21,7 +21,11 @@ PROBE = Path(__file__).resolve().with_name("Probe-GenericLayouts.ps1")
 PARENTS = {"AxisX1": "Schema/AxisY1/AxisX1", "AxisB": "Schema/AxisY1/AxisX1/AxisB"}
 
 
-def run_core(version, root, *, angle_precision=False, dimension_precision=False, fixed_probe=False):
+def run_core(version, root, *, angle_precision=False, dimension_precision=False, fixed_probe=False,
+             facet_dimensions=None):
+    if facet_dimensions is not None and (angle_precision or dimension_precision or fixed_probe
+                                         or facet_dimensions not in range(4)):
+        raise ValueError("Select one Swiss facet dimension profile for a separate run")
     install = Path(os.environ["ProgramData"]) / f"Sprut Technology/SprutCAM/Version {version}/MachineMaker"
     # The host provides this path to the template reader, without starting sc.exe.
     cam = Path(os.environ["ProgramFiles"]) / f"Sprut Technology/SprutCAM {version}/Bin64/sc.exe"
@@ -32,6 +36,7 @@ def run_core(version, root, *, angle_precision=False, dimension_precision=False,
                     "-MachineMaker", install, "-CamExe", cam, "-SwissPairFolder", root,
                     *(["-SwissAnglePrecision"] if angle_precision else []),
                     *(["-SwissFixedProbe"] if fixed_probe else []),
+                    *(["-SwissFacetDimensions", str(facet_dimensions)] if facet_dimensions is not None else []),
                     *(["-SwissDimensionPrecision"] if dimension_precision else [])],
                    env=env, cwd=root, creationflags=subprocess.CREATE_NO_WINDOW, check=True, timeout=90)
 

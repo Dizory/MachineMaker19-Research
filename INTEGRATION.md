@@ -181,6 +181,8 @@
 
 ## MM-08 · Ручная B в Swiss Type A (X2 - Y)
 
+В [MachineMakerMcp d566209](https://github.com/Dizory/MachineMakerMcp/commit/d5662094c5245d284c184a2440137c5dbfd820a6) у `create_swiss_facet_draft` [центр B и толщина блока](contracts/swiss/MM-08.md#центр-b-и-толщина-блока-в-контрольном-черновике) задаются в мм. Проверены четыре дополнительных набора размеров для pair-distinct. На 19.11.0 и 20.4.1 через stdio получили по 16 черновиков и по 22 отказа без изменения файлов. Условия по сборке, позе и привязкам сохраняются.
+
 В [MachineMakerMcp 08965e6](https://github.com/Dizory/MachineMakerMcp/commit/08965e6c23a67978dda4cf3dfa14496df7be174a) [дробные углы и отрицательная разность](contracts/swiss/MM-08.md#дробные-углы-контрольного-черновика) доступны для `create_swiss_facet_draft`. Каждый угол от 0 до 90° должен точно сохраняться в Single и XML. На обеих версиях проверили по 13 опытов MachineCore и по 12 черновиков через stdio. Контрольный STEP, центр, толщина, поза сборки, распределение вхождений и хеши OSD прежние.
 
 В [MachineMakerMcp e8d10a3](https://github.com/Dizory/MachineMakerMcp/commit/e8d10a3005fc586dfa21026a9c78841f7d090ce4) появился [контрольный черновик из треугольной сборки](contracts/swiss/MM-08.md#контрольный-черновик-из-треугольной-сборки). Для pair-distinct вызов `create_swiss_facet_draft` создаёт XML и два OSD. На 19.11.0 и 20.4.1 в пяти положениях ручной B совпали все 108 координат в X1 в пределах 1.8 × 10⁻¹⁴ мм. Сохранение и обратное чтение проверены в MachineCore. Доступность гнёзд в CAM остаётся открытой.
