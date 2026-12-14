@@ -6,6 +6,7 @@ from hashlib import sha256
 from itertools import permutations
 import json
 from pathlib import Path
+import struct
 from tempfile import TemporaryDirectory
 
 from verify_exchange import stdio_session
@@ -238,7 +239,10 @@ def check_export(send, installation, layout):
             targets = {b["nodeId"]: b["target"] for b in plan["bindings"]}
             models = {m["path"]: m for m in doc["models"]}
             rows = deepcopy(placed["assignments"])
-            for row, status in zip(rows, [slide, slide, head], strict=True):
+            if doc["nodes"][0]["model"]:
+                rows.insert(0, dict(nodeId="", model="images/slide.osd", matrixRowMajor=base_pose))
+            for row in rows:
+                status = slide if row["model"] == "images/slide.osd" else head
                 target = targets[row["nodeId"]]
                 asset = models[row["model"]]
                 row.update(target=target, status=status, image=f"Images/{target}.osd",
@@ -285,7 +289,29 @@ def check_export(send, installation, layout):
         (root / "images/head.osd").write_bytes(mesh_bytes)
         doc["models"][1]["sha256"] = digest
         check([])
-    print("MM-09 export inputs passed: 11 states, six blockers, read-only recovery")
+
+        # Additional reports from Research #1 comment 7691890298.
+        lines = mesh_bytes[:105] + b"".join(struct.pack("<BiB", 0, mode, 1) for mode in (1, 2, 3))
+        (root / "images/head.osd").write_bytes(lines)
+        doc["models"][1]["sha256"] = sha256(lines).hexdigest()
+        check(["EMPTY_MESH"])
+        matrix = struct.pack("<B16d", 7, *(int(i % 5 == 0) for i in range(16)))
+        duplicate = mesh_bytes + matrix * 2
+        (root / "images/head.osd").write_bytes(duplicate)
+        doc["models"][1]["sha256"] = sha256(duplicate).hexdigest()
+        check(["MODEL_UNAVAILABLE"], head="OSD_MULTIPLE_MATRICES")
+        (root / "images/head.osd").write_bytes(mesh_bytes)
+        doc["models"][1]["sha256"] = digest
+        doc["models"].reverse()
+        doc["nodes"][0]["model"] = "images/slide.osd"
+        plan = deepcopy(layout)
+        plan["bindings"].append(dict(nodeId="", target="Base"))
+        base_pose = [1, 0, 0, -10, 0, 0, -1, 50, 0, 1, 0, 60, 0, 0, 0, 1]
+        poses["placements"].append(dict(nodeId="", matrixRowMajor=base_pose))
+        check([], plan)
+        plan["bindings"][-1]["target"] = "X"
+        check(["TARGET_REUSED"], plan)
+    print("MM-09 export inputs passed: 15 states, six blockers, read-only recovery")
 
 
 def check_binding_orders(check, layout):
