@@ -146,7 +146,7 @@ class StepConfirmationTests(unittest.TestCase):
         self.assertNotEqual(confirmed.parent, self.path.parent)
         updated = confirmed.read_bytes()
         self.assertEqual(report, dict(sourceSha256=self.summary["sourceSha256"],
-                                      sourceManifestSha256=sha256(original).hexdigest(),
+                                      inputManifestSha256=sha256(original).hexdigest(),
                                       manifestPath=str(confirmed), manifestSha256=sha256(updated).hexdigest(),
                                       units="mm", temporary=True))
         self.assertIs(report["temporary"], True)

@@ -98,7 +98,7 @@ def verify(server, root, version):
             path = Path(result["manifestPath"])
             raw = path.read_bytes()
             new_pin = digest(raw)
-            compare(dict(sourceSha256=digest(source), sourceManifestSha256=pin, manifestPath=str(path),
+            compare(dict(sourceSha256=digest(source), inputManifestSha256=pin, manifestPath=str(path),
                          manifestSha256=new_pin, units="mm", temporary=True), result)
             if (path.parent.parent != output or new_pin == pin
                     or json.loads(raw) != dict(json.loads(old.read_bytes()), units="mm")

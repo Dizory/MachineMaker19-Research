@@ -103,6 +103,6 @@ class Session:
                 if read_checked(folder / name) != payload:
                     raise ValueError("Copy verification failed")
             folder.rename(destination)
-        return dict(sourceSha256=receipt["sourceSha256"], sourceManifestSha256=manifestSha256,
+        return dict(sourceSha256=receipt["sourceSha256"], inputManifestSha256=manifestSha256,
                     manifestPath=str(destination / source.name), manifestSha256=digest(updated),
                     units="mm", temporary=True)
