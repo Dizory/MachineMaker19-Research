@@ -10,7 +10,8 @@ param(
     [switch] $WithoutX,
     [switch] $OccurrencePlan,
     [switch] $ReadTransferred,
-    [ValidateSet('Control','Fresh','Fields','Reference','Full')] [string] $CardCase
+    [ValidateSet('Control','Fresh','Fields','Reference','Full','Selective','FullMarked','SelectiveMarked')]
+    [string] $CardCase
 )
 $ErrorActionPreference = 'Stop'
 if ($CardCase -and (!$OccurrencePlan -or $ReadTransferred)) {throw 'expected isolated card case'}
@@ -197,6 +198,11 @@ function Invoke-FixedImageRoundTrip($machine, $nodes, $previous, $priorCard) {
     $collection=$loader::LoadInheritedFromAbstractMachine($name)
     $save.SetMachineCollection($collection)
     $collection.Caption=$name
+    if ($CardCase) { $collection.Caption='MM09 card test' }
+    if ($CardCase -in 'FullMarked','SelectiveMarked') {
+        # A marker in the new in-memory test assembly only.
+        [MM19LayoutHost]::Assembly.AssemblySettings.AssemblyDeveloper='MM09-test'
+    }
     if ($CardCase -and $CardCase -ne 'Control' -and (!$previous -or $CardCase -ne 'Fresh')) {
         $info=[Assets.Scripts.Serialization.MachineScheme.MachineSchemeData.MachineCollectionParametersData]
         $bmp=Join-Path $folder 'Preview.bmp'
@@ -212,7 +218,14 @@ function Invoke-FixedImageRoundTrip($machine, $nodes, $previous, $priorCard) {
         } elseif ($CardCase -ne 'Fields') {
             [IO.File]::Copy($inputBmp,$bmp,$false)
         }
-        $info::SetAssemblyMachineInfo($collection,$machine,$name,$name,$bmp,$guid)
+        if ($CardCase -in 'Selective','SelectiveMarked') {
+            [void]$ext::AddChildObject($collection, 'GUID', $guid)
+            [void]$ext::AddChildObject($collection, 'Name', $name)
+            [void]$ext::SetValueToFoundChildType($collection,'Image',[IO.Path]::GetFileName($bmp))
+            [void]$ext::SetValueToFoundChildType($collection,'Group','Milling')
+        } else {
+            $info::SetAssemblyMachineInfo($collection,$machine,$name,'MM09 card test',$bmp,$guid)
+        }
     } else {
         [void]$ext::AddChildObject($collection, 'GUID', $guid)
         [void]$ext::AddChildObject($collection, 'Name', $name)
@@ -282,6 +295,7 @@ function Invoke-FixedImageRoundTrip($machine, $nodes, $previous, $priorCard) {
     $report=[pscustomobject]@{id=$name;guid=$guid;nodes=$back[0].Nodes.Count;axesCount=$back[0].AxesCount}
     if ($CardCase) {
         $item=$load.MachineCollectionItem
+        if ($item.Caption -cne 'MM09 card test') {throw 'unexpected caption'}
         $card=[ordered]@{}
         foreach ($field in 'Image','Group') {
             $child=$ext::GetChildByType($item,$field)
