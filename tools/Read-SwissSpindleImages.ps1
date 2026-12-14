@@ -1,7 +1,8 @@
 #requires -Version 7.0
 param(
     [Parameter(Mandatory)]$Machine,
-    [Parameter(Mandatory)][string]$Folder
+    [Parameter(Mandatory)][string]$Folder,
+    [switch]$AllNodes
 )
 
 $ErrorActionPreference = 'Stop'
@@ -42,6 +43,14 @@ function Read-SwissMatrix($matrix) {
 }
 
 $connections = [ordered]@{ X1 = 'Linear'; B = 'Rotary'; C1 = 'Rotary'; C2 = 'Rotary' }
+if ($AllNodes) {
+    $connections.Add('Base', 'Unset')
+    $connections.Add('Y1', 'Linear')
+    $connections.Add('Y2', $null)
+    $connections.Add('X2', 'Linear')
+    $connections.Add('Z1', 'Linear')
+    $connections.Add('Z2', 'Linear')
+}
 $axisNodes = @{}
 foreach ($node in $Machine.Nodes) {
     $role = Get-SwissNodeRole $node
@@ -54,7 +63,10 @@ foreach ($node in $Machine.Nodes) {
     $axisNodes[$role] = $node
 }
 
-if ($axisNodes.Count -ne $connections.Count) { throw 'Expected image nodes X1, B, C1 and C2.' }
+if ($axisNodes.Count -ne $connections.Count) {
+    $missingRoles = $connections.Keys | Where-Object { !$axisNodes.ContainsKey($_) }
+    throw "Missing image nodes: $($missingRoles -join ', ')."
+}
 Assert-SwissChain $axisNodes.B @('B', 'X1', 'Y1', 'Base')
 Assert-SwissChain $Machine.MainSpindle @('MainSpindle', 'C1', 'Z1', 'Base')
 Assert-SwissChain $Machine.SubSpindle @('SubSpindle', 'C2', 'Z2', 'X2', 'Base')
@@ -62,6 +74,16 @@ if (![object]::ReferenceEquals($axisNodes.B.GetParent(), $axisNodes.X1) -or
     ![object]::ReferenceEquals($Machine.MainSpindle.GetParent(), $axisNodes.C1) -or
     ![object]::ReferenceEquals($Machine.SubSpindle.GetParent(), $axisNodes.C2)) {
     throw 'Unexpected axis identity in the restored chains.'
+}
+if ($AllNodes) {
+    Assert-SwissChain $axisNodes.Base @('Base')
+    Assert-SwissChain $axisNodes.Y2 @('Y2', 'Base')
+    if (![object]::ReferenceEquals($axisNodes.X1.GetParent(), $axisNodes.Y1) -or
+        ![object]::ReferenceEquals($axisNodes.C1.GetParent(), $axisNodes.Z1) -or
+        ![object]::ReferenceEquals($axisNodes.C2.GetParent(), $axisNodes.Z2) -or
+        ![object]::ReferenceEquals($axisNodes.Z2.GetParent(), $axisNodes.X2)) {
+        throw 'Unexpected image node identity in the restored chains.'
+    }
 }
 foreach ($spindle in @($Machine.MainSpindle, $Machine.SubSpindle)) {
     if ($spindle.GetIncomingConnectionType() -ne 'Fixed' -or $spindle.VisualModel.FileName) {
@@ -75,10 +97,13 @@ $models = [ordered]@{}
 foreach ($role in $connections.Keys) {
     $node = $axisNodes[$role]
     $connection = [string]$node.GetIncomingConnectionType()
-    if ($connection -cne $connections[$role]) { throw "Unexpected connection on $role." }
+    if ($null -ne $connections[$role] -and $connection -cne $connections[$role]) {
+        throw "Unexpected connection on $role."
+    }
 
     $file = $node.VisualModel.FileName
-    $expectedFile = Join-Path $images "Axis$role.osd"
+    $imageName = if ($role -ceq 'Base') { 'Base.osd' } else { "Axis$role.osd" }
+    $expectedFile = Join-Path $images $imageName
     if ($file -cne $expectedFile -or ![IO.File]::Exists($file)) {
         throw "Unexpected or missing image path for $role. Expected $expectedFile."
     }
@@ -89,8 +114,9 @@ foreach ($role in $connections.Keys) {
         throw "Expected an OGL 2 surface with 12 vertices and 3 snap objects on $role."
     }
 
-    $models[$role] = [pscustomobject]@{
-        parentRole = Get-SwissNodeRole ($node.GetParent())
+    $parent = $node.GetParent()
+    $model = [ordered]@{
+        parentRole = if ($null -ne $parent) { Get-SwissNodeRole $parent } else { $null }
         connection = $connection
         localMatrixRowMajor = Read-SwissMatrix ($osd::GetMatrixFromOSD($file))
         visualAfterXmlLoad = Read-SwissMatrix $node.VisualModel.Location.MatrixD
@@ -98,6 +124,11 @@ foreach ($role in $connections.Keys) {
         snaps = $mesh.SnapObjects.Count
         sha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
     }
+    if ($AllNodes) {
+        $model['nodeLocalRowMajor'] = Read-SwissMatrix $node.Location.MatrixD
+        $model['nodeWorldRowMajor'] = Read-SwissMatrix ($Machine.GetNodeRealWorldD($node, $null))
+    }
+    $models[$role] = [pscustomobject]$model
 }
 
 [pscustomobject]$models

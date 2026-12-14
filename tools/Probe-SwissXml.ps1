@@ -4,13 +4,19 @@ param($Machine, [string] $Folder, [string] $Variant, [string] $Triangle, [switch
       [switch] $HolderPoses, [double] $Initial, [double] $Design, [switch] $SocketPairs, [double] $Thickness = 10,
       [string] $PairInputs, [switch] $MeasureAngles, [double[]] $MeasureCenter, [switch] $ProbeFixed,
       [switch] $ImageStages, [switch] $HolderStages, [ValidateRange(0,2)] [int] $HolderProfile,
-      $SpindleBuild)
+      $SpindleBuild, [switch] $AllNodes)
 $ErrorActionPreference = 'Stop'
 $imageRoles = @('X1','B')
 if ($SpindleBuild) {
     if (!$PairInputs -or !$HolderPoses -or !$SocketPairs -or $Blocks -ne 'Main' -or
         $ProbeFixed -or $RenameB -or $Variant -cne 'Type A (X2 - Y)') { throw 'Unexpected spindle setup' }
-    $imageRoles += 'C1','C2'
+    $links = @{ X1='AxisY1/AxisX1'; B='AxisY1/AxisX1/AxisB'; C1='AxisZ1/AxisC1'; C2='AxisX2/AxisZ2/AxisC2' }
+    if ($AllNodes) {
+        $links += @{ Base='.'; Y1='AxisY1'; Y2='AxisY2'; X2='AxisX2'; Z1='AxisZ1'; Z2='AxisX2/AxisZ2' }
+    }
+    $imageRoles = @($links.Keys)
+} elseif ($AllNodes) {
+    throw 'AllNodes requires the spindle probe'
 }
 if ($MeasureAngles -and (!$PairInputs -or !$HolderPoses)) { throw 'Expected a Pair angle probe' }
 if ($MeasureCenter -and (!$PairInputs -or !$HolderPoses -or !$SocketPairs -or $MeasureCenter.Length -ne 3)) {
@@ -132,7 +138,7 @@ foreach ($node in $Machine.Nodes) {
             $name = "$($node.Name).osd"
         } else {
             if ($role -notin $imageRoles) { continue }
-            $name = "Axis$role.osd"
+            $name = if ($role -ceq 'Base') { 'Base.osd' } else { "Axis$role.osd" }
         }
         $target = Join-Path $images $name
         [IO.File]::Copy((Join-Path $PairInputs $name),$target,$false)
@@ -173,14 +179,22 @@ $doc = [xml][IO.File]::ReadAllText($path)
 if (!$writer::CheckSchemeContentHash($doc)) { throw "Invalid hash in $path" }
 if ($SpindleBuild) {
     $profile = $doc.SelectSingleNode("/SCCollection/SCType[@Type='SwissLathe2ChannelTemplate' and @ID='$id']")
-    $links = @{ X1='AxisY1/AxisX1'; B='AxisY1/AxisX1/AxisB'; C1='AxisZ1/AxisC1'; C2='AxisX2/AxisZ2/AxisC2' }
-    if ($profile.GUID.DefaultValue -cne $guid -or $doc.SelectNodes('//ImageFile').Count -ne 4 -or
+    if ($profile.GUID.DefaultValue -cne $guid -or $doc.SelectNodes('//ImageFile').Count -ne $links.Count -or
         $profile.SelectSingleNode("SCType[@ID='MachineMakerVersion']").DefaultValue -cne $SpindleBuild.bundleVersion) {
         throw 'Unexpected spindle XML'
     }
+    $xmlPoses = @{}
     foreach ($key in $links.Keys) {
-        $link = $profile.SelectSingleNode("Schema/$($links[$key])/ImageFile")
-        if ($link.DefaultValue -cne "Images\Axis$key.osd") { throw "Expected a direct ImageFile on $key" }
+        $element = $profile.SelectSingleNode("Schema/$($links[$key])")
+        $name = if ($key -ceq 'Base') { 'Base.osd' } else { "Axis$key.osd" }
+        if ($null -eq $element -or $element.SelectNodes('ImageFile').Count -ne 1 -or
+            $element.SelectSingleNode('ImageFile').DefaultValue -cne "Images\$name") {
+            throw "Expected a direct ImageFile on $key"
+        }
+        if ($AllNodes) {
+            $transforms = $element.SelectNodes("Matrix | SCType[@ID='Matrix' or @Type='Matrix']")
+            $xmlPoses[$key] = @($transforms | ForEach-Object { $_.OuterXml })
+        }
     }
 }
 $load.Start()
@@ -240,13 +254,15 @@ foreach ($source in $Machine.Nodes) {
 if ($SpindleBuild) {
     if ($ext::GetChildByType($load.MachineCollectionItem,'GUID').DefaultValue -cne $guid -or
         $ext::GetChildByType($load.MachineCollectionItem,'Name').DefaultValue -cne $id) { throw 'Machine identity changed' }
-    return [pscustomobject]@{
+    $report = [ordered]@{
         folder = $Folder
         xmlPath = $path
         xmlSha256 = (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant()
         frames = & "$PSScriptRoot/Read-SwissAssemblyFrames.ps1" -Machine $mechanisms[0]
-        images = & "$PSScriptRoot/Read-SwissSpindleImages.ps1" -Machine $mechanisms[0] -Folder $Folder
+        images = & "$PSScriptRoot/Read-SwissSpindleImages.ps1" -Machine $mechanisms[0] -Folder $Folder -AllNodes:$AllNodes
     }
+    if ($AllNodes) { $report.xmlMatrices = $xmlPoses }
+    return [pscustomobject]$report
 }
 $maxError = 0
 foreach ($angle in 0,45,90) {

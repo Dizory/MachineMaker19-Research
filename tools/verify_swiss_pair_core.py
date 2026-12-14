@@ -19,6 +19,14 @@ from verify_swiss_placements_mcp import check_point, transform_point
 
 PROBE = Path(__file__).resolve().with_name("Probe-GenericLayouts.ps1")
 PARENTS = {"AxisX1": "Schema/AxisY1/AxisX1", "AxisB": "Schema/AxisY1/AxisX1/AxisB"}
+NODE_IMAGE_PATHS = {
+    "Base": ("Schema", "Schema"),
+    "X2": ("AxisX2", "Schema/AxisX2"),
+    "Y1": ("AxisY1", "Schema/AxisY1"),
+    "Y2": ("AxisY2", "Schema/AxisY2"),
+    "Z1": ("AxisZ1", "Schema/AxisZ1"),
+    "Z2": ("AxisZ2", "Schema/AxisX2/AxisZ2"),
+}
 
 
 def run_core(version, root, *, angle_precision=False, dimension_precision=False, fixed_probe=False,
@@ -47,7 +55,7 @@ def run_core(version, root, *, angle_precision=False, dimension_precision=False,
                    env=env, cwd=root, creationflags=subprocess.CREATE_NO_WINDOW, check=True, timeout=90)
 
 
-def check_schema(path, angle, design, seen, center=CENTER, *, spindles=False):
+def check_schema(path, angle, design, seen, center=CENTER, *, spindles=False, node_roles=()):
     effective, saved_center = fixture_setup(path, angle, design, center)
     machine, = ET.parse(path).findall("./SCType[@Type='SwissLathe2ChannelTemplate']")
     guid = UUID(machine.find("GUID").attrib["DefaultValue"])
@@ -63,6 +71,9 @@ def check_schema(path, angle, design, seen, center=CENTER, *, spindles=False):
     parents = dict(PARENTS)
     if spindles:
         parents.update(AxisC1="Schema/AxisZ1/AxisC1", AxisC2="Schema/AxisX2/AxisZ2/AxisC2")
+    for role in node_roles:
+        parent, xpath = NODE_IMAGE_PATHS[role]
+        parents["Base" if role == "Base" else parent] = xpath
     if len(machine.findall(".//ImageFile")) != len(parents):
         raise ValueError(f"{path}: expected exactly {len(parents)} direct images")
     for parent, xpath in parents.items():

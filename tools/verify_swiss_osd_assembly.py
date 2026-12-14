@@ -15,6 +15,7 @@ from verify_swiss_manual_b_mcp import check_matrix, check_number
 from verify_swiss_osd_draft import check_kinematic_chains
 from verify_swiss_osd_images import TOOL as IMAGES
 from verify_swiss_osd_package import ASSEMBLY_TO_X1, BRANCHES, PARENTS, call, fixture, require, setup
+from verify_swiss_pair_core import NODE_IMAGE_PATHS
 from verify_swiss_spindles import posed_fixture, replace_matrix
 
 
@@ -24,6 +25,14 @@ TEMPLATE = "Type A (X2 - Y)"
 AXIS_SPEC = Path(__file__).resolve().parents[1] / "contracts" / "swiss" / "type-a-expected-axes.json"
 ASSEMBLY_FLAGS = dict(temporary=True, machineCoreVerified=False, camVerified=False,
                       motionChecked=False, chChecked=False, editorVerified=False)
+NODE_IMAGE_POSES = {
+    "Base": (-4.25, 16.5, 28.125),
+    "X2": (41.5, -12.25, 6.75),
+    "Y1": (7.375, 53.25, -19.5),
+    "Y2": (-22.75, -9.625, 44.25),
+    "Z1": (31.125, -42.75, 12.5),
+    "Z2": (-56.625, 24.5, -17.25),
+}
 
 
 def digest(content):
@@ -68,7 +77,32 @@ def check_axis_comparison(result, matches, label):
             check_number(value, component, f"{label}.{key}[{index}]")
 
 
-def verify(server, installation, scratch, empty_x1=False, check_axes=False, spindles=False, empty_c2=False):
+def check_local_images(result, key, directory, files, sources, role_key, frame, empty_role=None):
+    if not sources:
+        require(key not in result, f"Unexpected {key} without requested images")
+        return
+    rows = result[key]
+    require(isinstance(rows, list), f"Expected a {key} array")
+    for row, (path, source) in zip(rows, sorted(sources.items(), key=lambda item: item[0].stem), strict=True):
+        role = path.stem
+        parent = NODE_IMAGE_PATHS[role][0] if role_key == "role" else f"Axis{role}"
+        model = "Base" if role == "Base" else parent
+        relative = f"Images/{model}.osd"
+        saved = files[relative] = read_artifact(directory / relative)
+        require(saved == source, f"{relative}: differs from source OSD")
+        _, pose, offset = split_pose(source)
+        require(offset is not None, f"{relative}: missing source Matrix")
+        metadata = dict(row)
+        check_matrix(metadata.pop("localMatrixRowMajor"), pose, f"{relative} reported pose")
+        empty = role == empty_role
+        compare({role_key: role, "parentId": parent, "model": relative, "frame": frame, "units": "mm",
+                 "sourceSha256": digest(source), "sha256": digest(saved),
+                 "status": "EMPTY_AXIS" if empty else "ok", "snapCount": 0 if empty else 3},
+                metadata, relative)
+
+
+def verify(server, installation, scratch, empty_x1=False, check_axes=False, spindles=False, empty_c2=False,
+           *, node_images=None):
     spindles = spindles or empty_c2
     scratch.mkdir()
     rotating = bytearray(exchange_fixture())
@@ -92,8 +126,15 @@ def verify(server, installation, scratch, empty_x1=False, check_axes=False, spin
             scratch / "C2.osd": replace_matrix(posed_fixture()[:299] if empty_c2 else posed_fixture(),
                                                -21.5, 8.25, 48.5),
         }
-        for path, content in spindle_sources.items():
-            path.write_bytes(content)
+    node_sources = {}
+    if node_images:
+        node_roles = sorted(NODE_IMAGE_POSES) if node_images == "all" else ("Base", "Z2")
+        node_sources = {
+            scratch / f"{role}.osd": replace_matrix(fixture(), *NODE_IMAGE_POSES[role])
+            for role in node_roles
+        }
+    for path, content in (spindle_sources | node_sources).items():
+        path.write_bytes(content)
     setup_value = setup(45.25, 12.5, center=[12.5, -25.25, 37.75])
     with stdio_session(server, installation, scratch, scratch) as send:
         package = call(send, "create_osd_package", units="mm", items=items)
@@ -122,6 +163,12 @@ def verify(server, installation, scratch, empty_x1=False, check_axes=False, spin
         refused = send("tools/call", dict(name="create_swiss_osd_draft", arguments=request))
         require(refused.get("isError") and "SWISS_DRAFT_PROFILE" in refused["content"][0]["text"],
                 "The direct native tool accepted an unpinned package")
+        if node_sources:
+            request["nodeImages"] = [
+                dict(role=path.stem, path=str(path.resolve(strict=True)), sourceSha256=digest(content),
+                     frame="node-local", units="mm")
+                for path, content in reversed(node_sources.items())
+            ]
         if spindles:
             request["spindleImages"] = [
                 dict(axis=path.stem, path=str(path.resolve(strict=True)), sourceSha256=digest(content),
@@ -164,7 +211,8 @@ def verify(server, installation, scratch, empty_x1=False, check_axes=False, spin
     skeleton = result["skeleton"]
     check_fields(dict(machineCoreVerified=True, manifestSha256=CONTROL_MANIFEST,
                       xmlSha256=digest(xml_bytes), holderReadback=HOLDER_READBACK), skeleton, "skeleton")
-    check_xml(xml, setup_value, version, result["guid"], set(), spindles=spindles)
+    check_xml(xml, setup_value, version, result["guid"], set(), spindles=spindles,
+              node_roles=[path.stem for path in node_sources])
     check_kinematic_chains(xml_bytes, skeleton["kinematicChains"])
 
     files = {xml.name: xml_bytes}
@@ -187,31 +235,14 @@ def verify(server, installation, scratch, empty_x1=False, check_axes=False, spin
                 f"{relative}: changed bytes outside Matrix")
         check_matrix(pose, row["localMatrixRowMajor"], f"{relative} stored pose")
 
-    if spindles:
-        rows = result["spindleImages"]
-        require(isinstance(rows, list), "Expected a spindleImages array")
-        for row, (path, source) in zip(rows, spindle_sources.items(), strict=True):
-            axis = path.stem
-            parent = f"Axis{axis}"
-            relative = f"Images/{parent}.osd"
-            saved = files[relative] = read_artifact(directory / relative)
-            require(saved == source, f"{relative}: differs from source OSD")
-            _, pose, offset = split_pose(source)
-            require(offset is not None, f"{relative}: missing source Matrix")
-            metadata = dict(row)
-            check_matrix(metadata.pop("localMatrixRowMajor"), pose, f"{relative} reported pose")
-            empty = empty_c2 and axis == "C2"
-            compare(dict(axis=axis, parentId=parent, model=relative, frame="axis-local", units="mm",
-                         sourceSha256=digest(source), sha256=digest(saved),
-                         status="EMPTY_AXIS" if empty else "ok", snapCount=0 if empty else 3),
-                    metadata, relative)
-    else:
-        require("spindleImages" not in result, "Unexpected spindleImages without --spindles")
+    check_local_images(result, "spindleImages", directory, files, spindle_sources, "axis", "axis-local",
+                       empty_role="C2" if empty_c2 else None)
+    check_local_images(result, "nodeImages", directory, files, node_sources, "role", "node-local")
 
     compare(dict(schema="mm.swiss-files/1", files=[
         dict(path=name, size=len(files[name]), sha256=digest(files[name])) for name in sorted(files)
     ]), result["inventory"])
-    for path, content in {**sources, **spindle_sources, **models, manifest: raw_manifest}.items():
+    for path, content in {**sources, **spindle_sources, **node_sources, **models, manifest: raw_manifest}.items():
         require(path.read_bytes() == content, f"Changed input {path}")
     return result
 
@@ -225,11 +256,13 @@ if __name__ == "__main__":
     parser.add_argument("--check-axes", action="store_true", help="Compare matching and mismatched axis specifications")
     parser.add_argument("--spindles", action="store_true", help="Verify explicit axis-local images for C1 and C2")
     parser.add_argument("--empty-c2", action="store_true", help="Use spindle images with a metadata-only C2")
+    parser.add_argument("--node-images", choices=("all", "partial"),
+                        help="Verify node-local images for all six additional roles or only Base and Z2")
     args = parser.parse_args()
     scratch = args.scratch.resolve()
     result = verify(args.server.resolve(strict=True), args.installation.resolve(strict=True), scratch,
                     empty_x1=args.empty_x1, check_axes=args.check_axes, spindles=args.spindles,
-                    empty_c2=args.empty_c2)
+                    empty_c2=args.empty_c2, node_images=args.node_images)
     receipt = scratch / "swiss-osd-assembly.json"
     receipt.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(receipt)

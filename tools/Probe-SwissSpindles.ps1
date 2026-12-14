@@ -1,6 +1,6 @@
 #requires -Version 7.0
-# Private child of verify_swiss_spindles.py. Accept only the four synthetic snapshots.
-param([Parameter(Mandatory)][ValidateSet(19,20)][int]$Version)
+# Private child of verify_swiss_spindles.py. Each profile accepts only pinned synthetic snapshots.
+param([Parameter(Mandatory)][ValidateSet(19,20)][int]$Version, [switch]$AllNodes)
 $ErrorActionPreference = 'Stop'
 $job = [Console]::In.ReadToEnd() | ConvertFrom-Json -AsHashtable
 $pins = @{
@@ -9,14 +9,25 @@ $pins = @{
     C1='f0bfa45f3e60d7e44fb7fe05251507ca8b73e8272b906a7b47ee5b62624708eb'
     C2='0ad2e3d523d0650dc7f7978508f004918bceabe8bdb0033b490582250541c9d5'
 }
-if ($job.Count -ne 4) { throw 'Expected four snapshots' }
+if ($AllNodes) {
+    $pins += @{
+        Base='dcc2600c3ccb300b905f368218667fef427057d9c6aebb7d8ab7861bd798fff8'
+        Y1='d1a42519d4baa76320a01df5981d553960d77d361edbbe4bc48587caf692df27'
+        Y2='8945aa069f2b821a8f3c1371bff89c35a7a7a13a937738cf517e67304bef6ff4'
+        X2='44f75f3828924bf86af4b5ad68677cf45063497899efcbfbfe7c86f62e2b0e55'
+        Z1='6b09ab9289f361ac970093749a03f13aa90cc97b8210c6d206f1d0cbcda9f9ce'
+        Z2='867d571ee97ac0feac75d6fdcfc738933f7affc07b7130e8ee004e0f236928da'
+    }
+}
+if ($job.Count -ne $pins.Count) { throw 'Unexpected snapshot count' }
 $inputs = [IO.Directory]::CreateTempSubdirectory('SwissControl-').FullName
 foreach ($key in $pins.Keys) {
     $data = [Convert]::FromBase64String($job[$key])
     if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($data)) -ne $pins[$key]) {
         throw "Unexpected snapshot on $key"
     }
-    $stream = [IO.File]::Open((Join-Path $inputs "Axis$key.osd"),'CreateNew','Write','None')
+    $name = if ($key -ceq 'Base') { 'Base.osd' } else { "Axis$key.osd" }
+    $stream = [IO.File]::Open((Join-Path $inputs $name),'CreateNew','Write','None')
     try { $stream.Write($data,0,$data.Length) } finally { $stream.Dispose() }
 }
 
@@ -42,6 +53,6 @@ if ($variants.Count -ne 1 -or !$machine.ChangeKinematicsByTemplateType($variants
 $probe = @{
     Machine=$machine; Folder=[IO.Directory]::CreateTempSubdirectory('SwissSpindles-').FullName
     Variant=$variants[0].Item2; Blocks='Main'; HolderPoses=$true; SocketPairs=$true
-    Initial=45.25; Design=12.5; PairInputs=$inputs; SpindleBuild=$build[0]
+    Initial=45.25; Design=12.5; PairInputs=$inputs; SpindleBuild=$build[0]; AllNodes=$AllNodes
 }
 & "$PSScriptRoot/Probe-SwissXml.ps1" @probe | ConvertTo-Json -Depth 8 -Compress
