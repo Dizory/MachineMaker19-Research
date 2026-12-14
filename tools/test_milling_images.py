@@ -22,7 +22,8 @@ class MillingImages(unittest.TestCase):
             outputs = [root / "3", root / "4"]
             for output in outputs:
                 (output / "Images").mkdir(parents=True)
-                (output / "Images/X.osd").write_bytes(BODY)
+                for axis in ("X", "Y", "Z", "Base")[:int(output.name)]:
+                    (output / f"Images/{axis}.osd").write_bytes(BODY)
                 (output / "case.xml").write_bytes(output.name.encode())
             dest = root / "Копии № 1 東 🔧"
             paths = keep_checked_pair(outputs, dest)
@@ -33,6 +34,21 @@ class MillingImages(unittest.TestCase):
             with self.assertRaises(ValueError):
                 keep_checked_pair(outputs[::-1], dest)
             self.assertEqual(paths[0].read_bytes(), b"3")
+
+    def test_keep_pair_counts_empty_axes_as_files(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            mixed, single = root / "mixed", root / "single"
+            for output in (mixed, single):
+                (output / "Images").mkdir(parents=True)
+                (output / "case.xml").write_bytes(b"sample")
+                (output / "Images/Y.osd").write_bytes(HEADER + MATRIX)
+            (mixed / "Images/X.osd").write_bytes(HEADER + MATRIX)
+            (mixed / "Images/Z.osd").write_bytes(BODY)
+            dest = root / "copies"
+            paths = keep_checked_pair([mixed, single], dest)
+            self.assertEqual(paths, [dest / "images-3/case.xml", dest / "images-1/case.xml"])
+            self.assertEqual((dest / "images-1/Images/Y.osd").read_bytes(), HEADER + MATRIX)
 
     def test_missing_second_copy_leaves_no_partial_pair(self):
         with TemporaryDirectory() as temp:

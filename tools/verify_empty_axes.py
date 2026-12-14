@@ -5,15 +5,18 @@ import json
 import os
 from pathlib import Path
 import struct
+import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 from verify_layout import EXAMPLE, load, stdio_session
-from verify_milling_worker import check_image, check_template, split_pose
+from verify_milling_worker import check_image, check_template, keep_checked_pair, split_pose
 
 
-def verify(server, installation, cam_exe):
+def verify(server, installation, cam_exe, keep_drafts=None):
+    if keep_drafts is not None and keep_drafts.exists():
+        raise ValueError("Keeping empty-axis drafts requires a new directory")
     base = installation.parent / "Machines/Schemas"
     mesh = (base / "Abstract/Images/LowerEDMHead.osd").read_bytes()
     empty = (base / "Milling/5-axis (AB)/Mira2/Images/AxisY.osd").read_bytes()
@@ -60,23 +63,40 @@ def verify(server, installation, cam_exe):
                     raise ValueError("Rejected job left a directory")
             else:
                 xml = Path(result["xml"]).resolve(strict=True)
-                if (result["imageCount"] != 3 or not result["readBack"] or xml.parent.parent.parent != root
+                targets = {b["nodeId"]: b["target"] for b in job["layout"]["bindings"]}
+                poses = {p["nodeId"]: p["matrixRowMajor"] for p in job["poses"]["placements"]}
+                models = {n["id"]: n["model"] for n in doc["nodes"] if n["model"] is not None}
+                if [row["nodeId"] for row in rows] != list(models):
+                    raise ValueError("Unexpected occurrence order")
+                if (result["imageCount"] != len(targets) or not result["readBack"] or xml.parent.parent.parent != root
+                        or set(root.iterdir()) - before != {xml.parent.parent}
                         or any(result[k] for k in ("camVerified", "motionChecked", "chChecked"))):
                     raise ValueError("Unexpected draft")
                 machine, = ET.parse(xml).getroot().findall("SCType[@Type='AbstractMachine']")
-                check_template(machine, {"X", "Y", "Z"})
+                if (xml.stem != result["id"] or machine.get("ID") != result["id"]
+                        or machine.find("GUID").get("DefaultValue") != result["guid"]):
+                    raise ValueError("Unexpected machine identity")
+                check_template(machine, set(targets.values()))
+                images = xml.parent / "Images"
+                if {p.name for p in images.iterdir()} != {f"{t}.osd" for t in targets.values()}:
+                    raise ValueError("Unexpected image files")
                 for row in rows:
+                    node = row["nodeId"]
+                    if (row["target"] != targets[node] or row["matrixRowMajor"] != poses[node]
+                            or row["model"] != models[node] or row["image"] != f"Images/{targets[node]}.osd"):
+                        raise ValueError("Unexpected assignment or pose")
                     body, _, _ = split_pose(originals[root / row["model"]])
-                    check_image((xml.parent / row["image"]).read_bytes(), body, row["matrixRowMajor"])
+                    check_image((images / f"{targets[node]}.osd").read_bytes(), body, poses[node])
             if any(p.read_bytes() != data for p, data in originals.items()):
                 raise ValueError("Inputs changed")
+            return None if blockers else xml.parent
 
         with patch.dict(os.environ, env), stdio_session(server, installation, timeout=100) as send:
             ok, blank, meta = "ok", "EMPTY_AXIS", "OSD_NO_PRIMITIVES"
             prepare(empty, mesh)
             check(None, [meta, meta, ok], ["EMPTY_MESH"])
             check(["X"], [blank, meta, ok], ["EMPTY_MESH"])
-            check(["X", "Y"], [blank, blank, ok], [])
+            mixed = check(["X", "Y"], [blank, blank, ok], [])
             for invalid in (["x"], ["Y", "Y"], ["Base"]):
                 call("check_milling_export", invalid, "EMPTY_AXIS_TARGET")
             prepare(mesh, lines)
@@ -104,19 +124,20 @@ def verify(server, installation, cam_exe):
             pose = job["poses"]["placements"][1]
             job["poses"]["placements"] = [pose]
             call("check_milling_export", ["X"], "EMPTY_AXIS_TARGET")
-            result = call("create_milling_draft", ["Y"])
-            xml = Path(result["xml"]).resolve(strict=True)
-            if result["imageCount"] != 1 or not result["readBack"] or xml.parent.parent.parent != root:
-                raise ValueError("Unexpected one-axis image count")
-            machine, = ET.parse(xml).getroot().findall("SCType[@Type='AbstractMachine']")
-            check_template(machine, {"Y"})
-            check_image((xml.parent / "Images/Y.osd").read_bytes(), minimal, pose["matrixRowMajor"])
+            single = check(["Y"], [blank], [])
+            if keep_drafts is not None:
+                for xml in keep_checked_pair([mixed, single], keep_drafts):
+                    print("Local draft:", xml)
     print("MM-09 empty axes passed: 4 drafts, 8 rejected drafts, 4 invalid target lists and recovery")
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("server", "installation", "cam_exe"):
         parser.add_argument(arg, type=Path)
+    parser.add_argument("--keep-drafts", type=Path, metavar="NEW_DIR",
+                        help="Keep the empty X/Y with visible Z and empty Y only drafts for local checks")
     args = parser.parse_args()
-    verify(*(path.resolve(strict=True) for path in (args.server, args.installation, args.cam_exe)))
+    verify(*(path.resolve(strict=True) for path in (args.server, args.installation, args.cam_exe)),
+           keep_drafts=args.keep_drafts)

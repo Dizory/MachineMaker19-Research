@@ -139,7 +139,8 @@ def keep_checked_pair(outputs, destination):
     paths = []
     with TemporaryDirectory(dir=destination.parent) as temp:
         pair = Path(temp) / "drafts"
-        for count, output in enumerate(outputs, 3):
+        for output in outputs:
+            count = len(list((output / "Images").glob("*.osd")))
             copy = copytree(output, pair / f"images-{count}")
             for f in output.rglob("*"):
                 if f.is_file() and f.read_bytes() != (copy / f.relative_to(output)).read_bytes():
