@@ -59,10 +59,12 @@ def verify(server, root):
         schemas = {tool["name"]: tool["inputSchema"] for tool in send("tools/list", {})["tools"]}
         keys = {"path", "manifestSha256", "setup", "assemblyToX1", "bindings"}
         schema = schemas[TOOL]
-        require(set(schema["required"]) == keys and set(schema["properties"]) in (keys, keys | {"groupByBranch"}),
+        options = set(schema["properties"]) - keys
+        require(set(schema["required"]) == keys and keys <= set(schema["properties"])
+                and options in (set(), {"groupByBranch"}, {"groupByBranch", "rebaseTranslations"}),
                 "Unexpected image tool arguments")
-        if "groupByBranch" in schema["properties"]:
-            compare("boolean", schema["properties"]["groupByBranch"]["type"])
+        for key in options:
+            compare("boolean", schema["properties"][key]["type"])
         for key in keys:
             compare(schemas["preview_swiss_osd_package"]["properties"][key].get("type"),
                     schema["properties"][key].get("type"))
