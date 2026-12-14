@@ -1122,6 +1122,26 @@ python -B tools/verify_editor_version.py $server $installation $camExe
 
 Окно редактора не запускали. Для этих новых файлов совместимость с интерфейсом обеих версий ещё требует независимой проверки.
 
+### Метка редактора в create_milling_draft
+
+В [MCP 107a5a5](https://github.com/Dizory/MachineMakerMcp/commit/107a5a593629486153ae639c5e7e119c9ccf9070) процесс записи сверяет три SHA-256 в локальной установке, включая файл загруженного MachineCore. Только при полном совпадении он вызывает SetMachineMakerData для новой коллекции до первого сохранения. После него проверяются единственность, положение и атрибуты MachineMakerVersion в XML, а также номер и флаг ночной сборки в MachineCollectionItem. Если результат расходится, процесс возвращает EDITOR_VERSION_READBACK_FAILED и удаляет свой черновик.
+
+В ответе stdio поле editorVersionStatus равно written при проверенной метке. В editorVersion возвращается номер сборки. Если установить версию не удалось, сохраняется возможность создать схему без метки при прохождении остальных проверок. В этом случае ожидаются unverified_build и null. Параметра выбора версии нет. Флаг editorVerified остаётся false.
+
+```powershell
+python -B tools/verify_editor_mcp.py $server $installation $camExe
+```
+
+[Сверка с PlayerSettings](../../tools/verify_editor_mcp.py) прошла для 19.0.0.5 и 20.0.1.7. В каждом случае через worker и stdio созданы две пары черновиков. Первая со стандартной схемой, вторая с referencePoints и карточкой. Во всех восьми XML обнаружено по одной правильной метке. В четырёх парах совпали 32 полных SHA-256 изображений. Для схем с карточкой через stdio дополнительно проверены по 252 координаты вершин. Прямая передача постороннего поля editorVersion в worker отклонена без выходных файлов.
+
+Смешанные и неизвестные контрольные суммы, отсутствие файлов и неверные атрибуты проверены модульными тестами. Полная запись на третьей неизвестной установке не проверялась. Прошли по 62 теста Release на установку, 93 теста Python и повторные проверки карточки, манифеста и исходных поз. Редактор и CAM не запускались.
+
+### Независимая сверка вложенных поз и справка
+
+[Андрей сверил оба вложенных примера](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7697846012) отдельным расчётом Python. Мы повторили проверку на [тех же входах](reference-nested.json). Восстановлены все 16 элементов восьми матриц в каждой паре. Замена одного поворота Z меняет контрольную точку на (17, −6, 25) и (17, 14, 70) соответственно. Смещение только пустой X на 1 мм меняет одну матрицу, обе дочерние позы сохраняются. Повторный сдвиг всей сборки меняет все восемь матриц и даёт (−113, 33, −500) и (−113, 73, −410). В sprutmm планирование точек подтвердило позиции креплений, проверка вложенных assemblyPoses на момент сверки выполнялась отдельно.
+
+В [MCP 45eab64](https://github.com/Dizory/MachineMakerMcp/commit/45eab64de004a4a12d467312963aae015d12d4ab) по [разрешению anzory](https://github.com/Dizory/MachineMaker19-Research/pull/12#issuecomment-7697826114) подключена только [machine.reference_points редакции 1](https://github.com/anzory/MachineMaker19-Research/blob/ab8059646c0e726a64617231955f789cf8f54630/knowledge/topics/machine.reference_points.json). SHA-256 исходных байтов равен `3dd68bfd710a474dfdd27709468be30c7388343a6aad9b616021814cf427cf18`. Все 13 тем сверены побайтно с [общим набором](https://github.com/anzory/MachineMaker19-Research/tree/5c7614d51f985bb90ce00653c2043e7effeb2002/knowledge/topics) и через stdio. FRAME_FORMAT относится к sprutmm. В MCP проверены REFERENCE_FORMAT, REFERENCE_PAIR_REQUIRED и REFERENCE_CONFLICT.
+
 ## Копии для независимой проверки в CAM
 
 Чтобы оставить два проверенных выхода `create_milling_draft`, укажите новый локальный каталог. Скрипт сам выбирает stdio. Существующий каталог не перезаписывается.
