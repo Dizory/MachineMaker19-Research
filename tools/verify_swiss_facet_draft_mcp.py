@@ -15,7 +15,7 @@ from verify_milling_worker import split_pose
 from verify_step_facet_package_mcp import MANIFEST, call, digest, expected_package
 from verify_step_geometry_mcp import inventory, unchanged
 from verify_step_import_mcp import VERSIONS, stdio_session
-from verify_swiss_draft_mcp import PARENTS, check_xml
+from verify_swiss_draft_mcp import HOLDER_READBACK, PARENTS, check_xml
 from verify_swiss_facet_core import check_inputs, preview_groups
 from verify_swiss_facet_mcp import FRAME, fixtures
 from verify_swiss_grouped_mcp import EDITOR_VERSIONS
@@ -55,6 +55,7 @@ def check_draft(send, root, scratch, request, inputs, occurrences, points, paren
                  sourceSha256=SOURCE, manifestSha256=MANIFEST_SHA, directory=str(directory),
                  temporary=True, id=xml.stem, guid=guid, xmlPath=str(xml), editorVersion=editor_version,
                  editorVersionStatus="written", restoredBlockEnabled=dict(x1Turn=False, bTools1=False),
+                 holderReadback=HOLDER_READBACK,
                  editorVerified=False, camVerified=False, motionChecked=False, chChecked=False), result)
     value = request["setup"]
     effective, center = check_xml(xml, value, editor_version, guid, seen)
