@@ -18,7 +18,7 @@ from verify_reference_draft import verify_geometry, verify_output
 from verify_reference_layout import localize
 
 
-def prepare_transfer(server, installation, cam, source, published):
+def prepare_transfer(server, installation, cam, source, published, *, editor_version="20.0.1.7", on_created=None):
     job = load(EXAMPLE / "nested-job.json")
     assembly = load(EXAMPLE / "reference-nested.json")["assemblyPoses"]
     ref = dict(frame="assembly-zero", units="mm", spindleFace=[125, -40, 525],
@@ -73,7 +73,7 @@ def prepare_transfer(server, installation, cam, source, published):
                 raise ValueError("Preflight failed")
             draft = call("create_milling_draft", args)
 
-        check_version(draft, root, "20.0.1.7", True)
+        check_version(draft, root, editor_version, True)
         error = verify_output(root, draft, sample, report["assignments"], raw, assembly, bmp)
         xml = Path(draft["xml"])
         text = xml.read_text(encoding="utf-8-sig")
@@ -90,6 +90,8 @@ def prepare_transfer(server, installation, cam, source, published):
         hashes = snapshot(xml.parent)
         if set(hashes) != {xml.name, "Preview.bmp", *(f"Images/{key}.osd" for key in plan)}:
             raise ValueError("Unexpected files")
+        if on_created is not None:
+            on_created(draft, ref, report["assignments"])
         copytree(xml.parent, source)
         if snapshot(source) != hashes:
             raise ValueError("Private source mismatch")
