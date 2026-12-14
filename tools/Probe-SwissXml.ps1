@@ -2,7 +2,7 @@
 # Invoked by Probe-GenericLayouts.ps1 -SwissRoundTrip after setting up the host.
 param($Machine, [string] $Folder, [string] $Variant, [string] $Triangle, [switch]$RenameB, [string] $Blocks,
       [switch] $HolderPoses, [double] $Initial, [double] $Design, [switch] $SocketPairs, [double] $Thickness = 10,
-      [string] $PairInputs, [switch] $MeasureAngles, [double[]] $MeasureCenter)
+      [string] $PairInputs, [switch] $MeasureAngles, [double[]] $MeasureCenter, [switch] $ProbeFixed)
 $ErrorActionPreference = 'Stop'
 if ($MeasureAngles -and (!$PairInputs -or !$HolderPoses)) { throw 'Expected a Pair angle probe' }
 if ($MeasureCenter -and (!$PairInputs -or !$HolderPoses -or !$SocketPairs -or $MeasureCenter.Length -ne 3)) {
@@ -88,11 +88,31 @@ if ($Blocks) {
 }
 $images = Join-Path $Folder 'Images'
 [void][IO.Directory]::CreateDirectory($images)
+if ($ProbeFixed) {
+    if (!$PairInputs -or !$HolderPoses -or !$SocketPairs) { throw 'Expected the synthetic Twin probe' }
+    $templateNodes = $Machine.Nodes.Count
+    $fixedChildren = foreach ($parent in $axis.GetParent(),$axis) {
+        $role = [string]$Machine.GetNodeTypeByNode($parent)
+        foreach ($index in 1,2) {
+            $name = "${role}_$index"
+            $child = $Machine.AddNode($name, $parent, 'Fixed')
+            if ($child.GetParent() -ne $parent -or $child.GetIncomingConnectionType() -ne 'Fixed') {
+                throw "Invalid child $name"
+            }
+            $child
+        }
+    }
+}
 foreach ($node in $Machine.Nodes) {
     if ($PairInputs) {
         $role = [string]$Machine.GetNodeTypeByNode($node)
-        if ($role -notin 'X1','B') { continue }
-        $name = "Axis$role.osd"
+        if ($ProbeFixed) {
+            if ($node -notin $fixedChildren) { continue }
+            $name = "$($node.Name).osd"
+        } else {
+            if ($role -notin 'X1','B') { continue }
+            $name = "Axis$role.osd"
+        }
         $target = Join-Path $images $name
         [IO.File]::Copy((Join-Path $PairInputs $name),$target,$false)
         $local = [Assets.Scripts.Model.OSD.OSDReader]::GetMatrixFromOSD($target)
@@ -114,18 +134,37 @@ $mechanisms = $swissData::LoadSwissTypeMachineFromXML($load).GetAwaiter().GetRes
 $restored = $mechanisms[0].GetNodeByNodeType([Assets.Scripts.Model.Mechanisms.SwissTypeMachine+STM_NodeType]::B)
 $joint = $restored.GetIncomingMovableConnection()
 $position = $restored.Location.Value.Position
+if ($ProbeFixed) {
+    # Capture what survived the stock writer and loader without changing the saved schema.
+    $fixedReport = [ordered]@{
+        TemplateNodes = $templateNodes
+        Before = $Machine.Nodes.Count
+        After = $mechanisms[0].Nodes.Count
+        Roles = @($fixedChildren | ForEach-Object { [string]$Machine.GetNodeTypeByNode($_) })
+        Parents = @($fixedChildren | ForEach-Object { [string]$Machine.GetNodeTypeByNode($_.GetParent()) })
+        ImagesBefore = @($fixedChildren | ForEach-Object { [IO.Path]::GetFileName($_.VisualModel.FileName) })
+        ImagesAfter = @($mechanisms[0].Nodes | Where-Object { $_.VisualModel.FileName } |
+            ForEach-Object { [IO.Path]::GetFileName($_.VisualModel.FileName) })
+        XmlReferences = $doc.SelectNodes('//ImageFile').Count
+    }
+    if ($fixedReport.Before -ne $templateNodes + 4 -or $fixedReport.After -ne $templateNodes -or
+        $fixedReport.ImagesAfter.Count -or $fixedReport.XmlReferences) {
+        throw 'Swiss Fixed retention changed. Inspect the new schema before drawing conclusions.'
+    }
+}
 if (!$MeasureCenter -and ($position.X -ne $center.X -or $position.Y -ne $center.Y -or $position.Z -ne $center.Z)) {
     throw "Rotation center mismatch for $Variant"
 }
 if ($mechanisms.Count -ne 1 -or $restored.AxisParameters.Control -ne 'Manual' -or
-    !$joint -or $joint.Min -ne 0 -or $joint.Max -ne 90 -or $Machine.Nodes.Count -ne $mechanisms[0].Nodes.Count) {
+    !$joint -or $joint.Min -ne 0 -or $joint.Max -ne 90 -or (!$ProbeFixed -and $Machine.Nodes.Count -ne $mechanisms[0].Nodes.Count)) {
     throw "Restored machine does not match $Variant"
 }
 $matchesCount = 0
 foreach ($source in $Machine.Nodes) {
+    if ($ProbeFixed -and $source -in $fixedChildren) { continue }
     $target = $mechanisms[0].GetNodeByNodeType($Machine.GetNodeTypeByNode($source))
     $expectedAddress = if ($RenameB -and $source -eq $axis) { 'B' } else { $source.AxisParameters.Address }
-    $assigned = !$PairInputs -or [string]$Machine.GetNodeTypeByNode($source) -in 'X1','B'
+    $assigned = !$ProbeFixed -and (!$PairInputs -or [string]$Machine.GetNodeTypeByNode($source) -in 'X1','B')
     if (!$target -or $expectedAddress -ne $target.AxisParameters.Address -or
         $source.GetParent().AxisParameters.Address -ne $target.GetParent().AxisParameters.Address -or
         ($assigned -and ($target.VisualModel.FileName -ne $source.VisualModel.FileName -or ![IO.File]::Exists($target.VisualModel.FileName))) -or
@@ -223,6 +262,7 @@ if ($Blocks) {
             Axial11 = @(Get-X1Matrix $main[0])
             File = $path
         }
+        if ($ProbeFixed) { $pose.FixedReport = $fixedReport }
         if ($MeasureAngles) {
             $pose.Requested = @($Initial, $Design)
             $pose.Assigned = $assignedAngles

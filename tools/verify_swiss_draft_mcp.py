@@ -153,6 +153,13 @@ def check_image(row, path, branch, occurrence, source, expected_pose, to_x1, set
         vertex = (-14, 9, 44) if rotating else (11, 22, 33)
         expected = (-0.5, -51.3942384611, 67.3046746774) if rotating else (-13.5, -6.25, 65.75)
         check_point(transform_point(to_x1, by_vertex[vertex]), expected, f"{path} at +32.75 degrees")
+    if not reverse and setup_value == CUSTOM_SETUPS[0]:
+        # Independent shifted-center check by @anzory, issuecomment-7705607289.
+        vertex = (-14, 9, 44) if rotating else (11, 22, 33)
+        expected = (-0.5, -71.5422802881, 42.8722929322) if rotating else (-13.5, -6.25, 65.75)
+        if rotating:
+            check_point(by_vertex[vertex], (-85.5, -37.5, 4), f"{path} shifted AxisB")
+        check_point(transform_point(to_x1, by_vertex[vertex]), expected, f"{path} shifted center")
     if reverse and (not rotating or reference_edge):
         check_reverse(parent, by_vertex, to_x1, effective)
     elif not reverse and rotating and reference_edge:

@@ -12,9 +12,13 @@ param(
     [switch] $SwissCapacity,
     [string] $SwissPairFolder,
     [switch] $SwissAnglePrecision,
-    [switch] $SwissDimensionPrecision
+    [switch] $SwissDimensionPrecision,
+    [switch] $SwissFixedProbe
 )
 $ErrorActionPreference = 'Stop'
+if ($SwissFixedProbe -and (!$SwissPairFolder -or $SwissDimensionPrecision -or $SwissAnglePrecision)) {
+    throw 'The Fixed probe requires a separate folder with synthetic Twin inputs'
+}
 if ($SwissAnglePrecision -and !$SwissPairFolder) { throw 'Angle precision requires the synthetic Pair folder' }
 if ($SwissDimensionPrecision -and (!$SwissPairFolder -or $SwissAnglePrecision)) {
     throw 'Dimension precision requires the synthetic Pair folder and a separate run'
@@ -59,7 +63,9 @@ if ($SwissPairFolder) {
     # Private sandbox prepared by verify_swiss_pair_core.py. No triangle placeholders.
     $inputs = Join-Path $SwissPairFolder 'inputs'
     $output = New-Item -ItemType Directory -Path (Join-Path $SwissPairFolder 'schemes')
-    $cases = if ($SwissDimensionPrecision) {
+    $cases = if ($SwissFixedProbe) {
+        (0,0),(45.25,12.5)
+    } elseif ($SwissDimensionPrecision) {
         (45.25,12.5,-4.5,6.25,-8.75,23.75),(0,90,0,0,0,10),(30,0,-0.1,0.2,0.3,0.1),
         (45,0,0.0009765625,-0.0009765625,0.001953125,0.0009765625),
         (12.5,73.75,89.9990234375,-89.9990234375,30.12345,89.9990234375),
@@ -84,9 +90,10 @@ if ($SwissPairFolder) {
         $folder = New-Item -ItemType Directory -Path (Join-Path $output.FullName "I${angle}_D$design")
         & "$PSScriptRoot/Probe-SwissXml.ps1" -Machine $machine -Folder $folder.FullName `
             -Variant $variants[0].Item2 -Blocks Main -HolderPoses -SocketPairs `
-            -Initial $angle -Design $design -PairInputs $inputs -MeasureAngles:$SwissAnglePrecision @dimensions
+            -Initial $angle -Design $design -PairInputs $inputs -MeasureAngles:$SwissAnglePrecision `
+            -ProbeFixed:$SwissFixedProbe @dimensions
     }
-    $rows | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $output.FullName 'poses.json') -Encoding utf8 -NoNewline
+    ConvertTo-Json -InputObject @($rows) -Depth 5 | Set-Content -LiteralPath (Join-Path $output.FullName 'poses.json') -Encoding utf8 -NoNewline
     return
 }
 $texts = @{}
