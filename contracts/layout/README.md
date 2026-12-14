@@ -24,6 +24,31 @@ python -B tools/verify_layout.py $server --case cases/demo.mm.json cases/ok.json
 
 Для локальной проверки использовали также синтетическое дерево с моделью в корне и вторым вхождением того же файла на дочернем узле. У обоих цель Base. Прошла проверка полного ответа и отказа при пустых привязках. Подмена `false` числом 0 в эталоне и неверный ожидаемый код ошибки по отдельности вызвали отказ скрипта.
 
+## Сопоставление с геометрией OSD
+
+При наличии сборки с `inspect_machine_layout` и локальной установки MachineMaker добавьте `--installation`. Из корня Research с тем же `$server` выполните
+
+```powershell
+foreach ($version in 19, 20) {
+    $mm = "$env:ProgramData/Sprut Technology/SprutCAM/Version $version/MachineMaker"
+    python -B tools/verify_layout.py $server --installation $mm
+    if ($LASTEXITCODE) { throw "MM-09 failed for $version" }
+}
+```
+
+Для каждой установки скрипт создаёт временные копии учебного `LowerEDMHead.osd` под двумя именами и заполняет SHA-256 в копии манифеста. На каждом шаге он сопоставляет ответ `inspect_machine_layout` со списком привязок `preview_machine_layout` и результатами `inspect_assembly`. Матрица OSD остаётся свойством модели. Она сама по себе не задаёт положение каждого экземпляра в станке.
+
+| Состояние | geometryChecked | millimetresDeclared | assemblyComplete |
+|---|---|---|---|
+| Исходные копии | true | true | true |
+| Единицы неизвестны | true | false | true |
+| В diagnostics есть converter_error | true | true | false |
+| Манифест сообщает об ошибке CH | true | true | false |
+| Изменён байт общего файла | false | true | false |
+| Общий файл восстановлен | true | true | true |
+
+Во всех шести состояниях на обеих установках получили ожидаемые ответы. Изменённый файл дал `OSD_DIGEST_MISMATCH` у X и Y, у Z сохранился статус `ok`. В каждом ответе две модели и три назначения. Флаги `chChecked` и `kinematicsChecked` равны `false`.
+
 ## Правила первой проверки
 
 - Формат манифеста остаётся [mm.assembly/1](../README.md). В `layout.nodes` один корень Base с `parent=null` и по одному узлу X, Y, Z. Родитель каждого узла оси должен существовать, путь к Base не должен содержать циклов. Положение родителя в массиве произвольное.
