@@ -6,13 +6,14 @@ import json
 import os
 from pathlib import Path
 import subprocess
+from unittest.mock import patch
 from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
 
 from verify_layout import EXAMPLE, load, stdio_session
 
 
-def verify(server, installation, cam_exe):
+def verify(server, installation, cam_exe, stdio_draft=False):
     source = (installation.parent / "Machines/Schemas/Abstract/Images/LowerEDMHead.osd").read_bytes()
     with TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
@@ -29,6 +30,21 @@ def verify(server, installation, cam_exe):
 
         def run(job, error=None):
             before = set(root.iterdir())
+            if stdio_draft:
+                reply = send("tools/call", dict(name="create_milling_draft", arguments=job))
+                text = reply["content"][0]["text"]
+                if error:
+                    if (not reply.get("isError") or text.rsplit(": ", 1)[-1] != error
+                            or set(root.iterdir()) != before):
+                        raise ValueError(f"Expected clean rejection: {error}")
+                    return
+                if reply.get("isError"):
+                    raise ValueError(text[:160])
+                result = json.loads(text)
+                if (result["schema"] != "mm.milling-draft/1" or result["temporary"] is not True
+                        or any(result[k] is not False for k in ("camVerified", "motionChecked", "chChecked"))):
+                    raise ValueError("Unexpected draft verification flags")
+                return validate(result, before)
             proc = subprocess.run(["dotnet", server, "--milling-worker"], input=json.dumps(job),
                                   env=env, encoding="utf-8", capture_output=True, timeout=60)
             if error:
@@ -37,9 +53,12 @@ def verify(server, installation, cam_exe):
                     raise ValueError(f"Expected clean rejection: {error}")
                 return
             proc.check_returncode()
-            result = json.loads(proc.stdout)
+            return validate(json.loads(proc.stdout), before)
+
+        def validate(result, before):
             xml = Path(result["xml"]).resolve(strict=True)
-            if xml.parent.parent != root or set(root.iterdir()) - before != {xml.parent}:
+            job_dir = xml.parent.parent if stdio_draft else xml.parent
+            if job_dir.parent != root or set(root.iterdir()) - before != {job_dir}:
                 raise ValueError("Unexpected output directory")
             machine = ET.parse(xml).getroot().find("SCType[@Type='AbstractMachine']")
             if (not result["readBack"] or machine.get("ID") != result["id"]
@@ -48,11 +67,21 @@ def verify(server, installation, cam_exe):
             return xml.parent
 
         path.write_text(json.dumps(doc), encoding="utf-8")
-        run(dict(request, output="override"), "MILLING_INPUT_REJECTED")
         reused = deepcopy(request)
         reused["layout"]["bindings"][1]["target"] = "X"
-        run(reused, "MILLING_INPUT_REJECTED")
-        with stdio_session(server, installation, timeout=90) as send:
+        with patch.dict(os.environ, env), stdio_session(server, installation, timeout=120) as send:
+            if stdio_draft:
+                tools = send("tools/list", {})["tools"]
+                tool = next(t for t in tools if t["name"] == "create_milling_draft")
+                if tool["annotations"]["readOnlyHint"] or tool["annotations"]["destructiveHint"]:
+                    raise ValueError("Unexpected tool annotations")
+                invalid = deepcopy(request)
+                invalid["poses"]["placements"].pop()
+                run(invalid, "MILLING_INPUT_REJECTED")
+            else:
+                run(dict(request, output="override"), "MILLING_INPUT_REJECTED")
+            run(reused, "MILLING_INPUT_REJECTED")
+            prior = {}
             for count in (3, 4):
                 if count == 4:
                     doc["nodes"][0]["model"] = "images/head.osd"
@@ -61,6 +90,9 @@ def verify(server, installation, cam_exe):
                         nodeId="", matrixRowMajor=[1, 0, 0, -10, 0, 0, -1, 50, 0, 1, 0, 60, 0, 0, 0, 1]))
                     path.write_text(json.dumps(doc), encoding="utf-8")
                 output = run(request)
+                if any(f.read_bytes() != content for f, content in prior.items()):
+                    raise ValueError("Previous draft changed")
+                prior = {f: f.read_bytes() for f in output.rglob("*") if f.is_file()}
                 targets = {b["nodeId"]: b["target"] for b in request["layout"]["bindings"]}
                 files = list((output / "Images").glob("*.osd"))
                 if len(files) != count or len({sha256(f.read_bytes()).digest() for f in files}) != count:
@@ -73,12 +105,15 @@ def verify(server, installation, cam_exe):
                         raise ValueError("Incorrect image transform")
                 if any((root / m["path"]).read_bytes() != source for m in doc["models"]) or load(path) != doc:
                     raise ValueError("Changed source")
-    print("MM-09 worker passed: two rejections, two machines, seven image transforms")
+    mode = "stdio draft" if stdio_draft else "worker"
+    print(f"MM-09 {mode} passed: two rejections, two machines, seven image transforms")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("server", "installation", "cam_exe"):
         parser.add_argument(arg, type=Path)
+    parser.add_argument("--stdio-draft", action="store_true", help="Call create_milling_draft through MCP")
     args = parser.parse_args()
-    verify(*(path.resolve(strict=True) for path in (args.server, args.installation, args.cam_exe)))
+    verify(*(path.resolve(strict=True) for path in (args.server, args.installation, args.cam_exe)),
+           stdio_draft=args.stdio_draft)
