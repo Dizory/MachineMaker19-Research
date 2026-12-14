@@ -122,6 +122,19 @@ def verify_other_poses(send, zero_pose):
             check_matrix(body[field], matrix, f"{label}.{field}")
 
 
+def verify_negative_angle(send):
+    # Independent X1 coordinates from @anzory, Research #1 comment 7702792343.
+    body = preview(send, setup(12.5, 73.75), "negative angle cross-check")
+    fixed, main, counter = (body[name][3:12:4] for name in ("lathe7", "axial11", "predictedCounter11"))
+    offset = [b-a for a, b in zip(main, counter, strict=True)]
+    for actual, expected in ((fixed, (3, -1, -2)),
+                             (main, (10.5, -28.361169036, 37.183760449)),
+                             (counter, (10.5, -37.128436593, 32.373872760)),
+                             (offset, (0, -8.767267557, -4.809887689))):
+        if any(abs(a-b) > 5.01e-10 for a, b in zip(actual, expected, strict=True)):
+            raise ValueError(f"Different nine-place X1 values: {actual!r} vs {expected!r}")
+
+
 def verify_errors(send):
     valid = setup(45, 0)
     format_cases = [
@@ -154,6 +167,7 @@ def main():
         zero_pose = verify_reference(send, FIXTURES / "v19")
         verify_reference(send, FIXTURES / "v20")
         verify_other_poses(send, zero_pose)
+        verify_negative_angle(send)
         verify_errors(send)
         recovered = preview(send, setup(90, 90), "after errors")
         check_matrix(recovered["axial11"], zero_pose["Axial11"], "equal angles after errors")

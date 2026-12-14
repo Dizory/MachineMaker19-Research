@@ -161,6 +161,8 @@
 
 В [MCP 0e5d3ac](https://github.com/Dizory/MachineMakerMcp/commit/0e5d3ace966950fd4662ae325a2547525e8ba95d) инструмент `preview_swiss_manual_b` возвращает статические преобразования неподвижной и поворотной частей в X1. [Протокол и команда проверки](contracts/swiss/MM-08.md#предпросмотр-двух-частей-блока-на-x1-через-mcp) разделяют сверку с двумя сериями MachineCore и расчёт встречного гнезда. Генерация схемы автомата и проверка движений в эту задачу не входят.
 
+В [MCP 0ebaee4](https://github.com/Dizory/MachineMakerMcp/commit/0ebaee411c371bae6c46ce5b8db9e9929533067c) добавлен `preview_swiss_placements` для расчёта поз отдельных деталей. [Проверка двух половин блока](contracts/swiss/MM-08.md#проверка-двух-половин-блока-на-osd) включает чтение новых синтетических OSD на обеих версиях. [Сверка с Андреем](contracts/swiss/MM-08.md#отрицательная-разность-углов) подтверждает расчёт при −61,25°.
+
 ## MM-07 · Первый пример для автономной справки
 
 В [проверке PR №5](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7676611979) оба образца ответов соответствуют теме `osd.no_primitives` редакции 1 из `81535d455b20fa839ee65c6b85d9294a1b62b366`. Сверены поля списка, полный объект и точный поиск по коду. [Автор anzory разрешил](https://github.com/Dizory/MachineMaker19-Research/pull/5#issuecomment-7676657935) включать в MachineMakerMcp и sprutcam-mm только этот файл без изменений, с указанием авторства, ID, редакции и ссылки на исходный файл.
