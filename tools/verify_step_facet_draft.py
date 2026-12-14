@@ -4,11 +4,13 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
 
-from verify_base_points import FACES, saved_points, static_chains, tetrahedron
+from verify_base_points import saved_points, static_chains
+from verify_step_facet_images_mcp import check_images, create
 from verify_step_facets_mcp import inspect, synthetic_distinct
 from verify_step_import_mcp import stdio_session
 
@@ -24,22 +26,25 @@ def verify(server, installation, cam, root):
         raise ValueError("Unexpected STEP fixture")
     source = work / "synthetic.step"
     source.write_bytes(raw)
-    with stdio_session(server, installation, work, temp) as send:
-        parts = inspect(send, source, digest, 1, expected, None)
-    if source.read_bytes() != raw:
-        raise ValueError("Source changed")
-
-    # Reuse the four-face test writer only for these exact three tetrahedra.
-    # It emits the original tetrahedron face order, even for the permuted shell.
     targets = {(68,): "Z", (73,): "X", (186,): "ProbeChild"}
     vertices = {}
-    for part in parts:
-        name = targets[tuple(part["path"])]
-        points = {i: p for t in part["triangles"] for i, p in zip(t["pointIds"], t["points"], strict=True)}
-        vertices[name] = [points[i] for i in sorted(points)]
-        dz = 0 if name == "X" else -400
-        pose = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, dz, 0, 0, 0, 1)
-        (work / f"{name}.osd").write_bytes(tetrahedron(vertices[name], pose))
+    with stdio_session(server, installation, work, temp) as send:
+        parts = inspect(send, source, digest, 1, expected, None)
+        report = create(send, dict(path=str(source), sourceSha256=digest))
+        directory = check_images(report, temp, digest, 1, expected)
+        for part, image in zip(parts, report["images"], strict=True):
+            name = targets[tuple(part["path"])]
+            vertices[name] = [tuple(p) for t in part["triangles"] for p in t["points"]]
+            data = bytearray((directory / image["file"]).read_bytes())
+            # Only the local translation changes. Both Z and its Fixed child
+            # inherit the template's +400 mm exactly once.
+            if name != "X":
+                struct.pack_into("<d", data, 106 + 14 * 8, -400.0)
+            (work / f"{name}.osd").write_bytes(data)
+    if directory.exists():
+        raise ValueError("Temporary OSD batch survived EOF")
+    if source.read_bytes() != raw:
+        raise ValueError("Source changed")
 
     probe = Path(__file__).with_name("Probe-FixedImages.ps1").resolve()
     result = subprocess.run(
@@ -62,7 +67,7 @@ def verify(server, installation, cam, root):
         if data != (work / f"{name}.osd").read_bytes():
             raise ValueError("OSD changed")
         chain = chains["Z" if name == "ProbeChild" else name]
-        if saved_points(data, chain) != [tuple(points[i]) for face in FACES for i in face]:
+        if saved_points(data, chain) != points:
             raise ValueError(f"{name}: unexpected coordinates in Base")
     print("Three pinned OSD files, 108 Base coordinates, two nodes and one Fixed child verified", flush=True)
 

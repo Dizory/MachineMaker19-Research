@@ -11,3 +11,5 @@ reference-mcp20.sha256 text eol=lf
 reference-mcp20.files.json text eol=lf
 manifest-pin/*.mm.json text eol=lf
 pair.step text eol=lf
+pair-shifted.step text eol=lf
+pair-distinct.step text eol=lf

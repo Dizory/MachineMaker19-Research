@@ -33,7 +33,7 @@ if ($FacetImages) {
     $pins=@{
         Z='92c7ab300c666c375aaea8ca1ab8596c976e9207ddd60fd1b3c35fbbdc063e7b'
         X='92bbdafc78e5e0d601507ea8b2fbb4eccb1bc42bc424b48b205e08027df1de67'
-        ProbeChild='ba927de8dbc1a5304f53f160569da106b0f8ee70a1462c735e704393fd4aaa28'
+        ProbeChild='8ce3a96144cbd74bbad78650e2a92059fc15cfc20175a877d95b865ce7e63aff'
     }
     foreach ($key in $pins.Keys) {
         $bytes=[IO.File]::ReadAllBytes((Join-Path $CaseRoot "$key.osd"))
