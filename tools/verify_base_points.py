@@ -1,5 +1,6 @@
 """Verify fixed template coordinates of synthetic mesh vertices in the Base frame."""
 import argparse
+from copy import deepcopy
 from hashlib import sha256
 import json
 from math import hypot, isfinite
@@ -11,7 +12,7 @@ from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 from scan_osd import V2_SIZES
-from verify_layout import EXAMPLE, load, stdio_session
+from verify_layout import EXAMPLE, compare, load, stdio_session
 from verify_milling_worker import check_image, check_template, split_pose
 
 
@@ -104,7 +105,55 @@ def compare_points(data, chain, target, points, placement):
     return max(errors), actual[0]
 
 
-def verify(server, installation, cam_exe):
+def check_localization(send, call, doc, job):
+    name = "localize_milling_poses"
+    tool, = (t for t in send("tools/list", {})["tools"] if t["name"] == name)
+    if not tool["annotations"]["readOnlyHint"]:
+        raise ValueError("Expected a read-only conversion")
+    request = dict(path=str(EXAMPLE / "example.mm.json"), layout=load(EXAMPLE / "layout.json"),
+                   basePoses=load(EXAMPLE / "base-poses.json"))
+
+    def check(args, manifest, local):
+        by_id = {p["nodeId"]: p for p in local["placements"]}
+        rows = [by_id[n["id"]] for n in manifest["nodes"] if n["model"] is not None]
+        expected = dict(schema="mm.milling-local-poses/1", template="MillMachine_3d_Z_Tool_YX_Workpiece",
+                        poses=dict(units="mm", placements=rows), diagnostics=manifest["diagnostics"],
+                        geometryChecked=False, kinematicsChecked=False)
+        report = call(name, args)
+        compare(expected, report)
+        return report["poses"]
+
+    poses = check(request, load(request["path"]), load(EXAMPLE / "poses.json"))
+    preview = call("preview_machine_placements", dict(path=request["path"], layout=request["layout"], poses=poses))
+    compare(load(EXAMPLE / "placed.json"), preview)
+    def reflect_y_model(args):
+        args["basePoses"]["placements"][0]["matrixRowMajor"][0] = 1
+
+    for code, mutate in (
+        ("POSE_FORMAT", lambda r: r.update(basePoses=poses)),
+        ("POSE_FRAME", lambda r: r["basePoses"].update(frame="Part")),
+        ("POSE_UNITS", lambda r: r["basePoses"].update(units="unknown")),
+        ("POSE_SOURCE", lambda r: r["basePoses"]["placements"][0].update(nodeId="/Items/0")),
+        ("POSE_DUPLICATE", lambda r: r["basePoses"]["placements"].append(r["basePoses"]["placements"][0])),
+        ("POSE_INCOMPLETE", lambda r: r["basePoses"]["placements"].pop()),
+        ("POSE_MATRIX", lambda r: r["basePoses"]["placements"][0]["matrixRowMajor"].pop()),
+        ("POSE_MATRIX", reflect_y_model),
+        ("TEMPLATE_TREE", lambda r: r["layout"]["nodes"][1].update(parent="Base")),
+        ("TARGET_REUSED", lambda r: r["layout"]["bindings"][0].update(target="Y")),
+    ):
+        args = deepcopy(request)
+        mutate(args)
+        result = send("tools/call", dict(name=name, arguments=args))
+        if not result.get("isError") or result["content"][0]["text"].rsplit(": ", 1)[-1] != code:
+            raise ValueError(f"Expected {code}")
+    request.update(path=job["path"], layout=deepcopy(job["layout"]))
+    request["layout"]["bindings"].reverse()
+    request["basePoses"]["placements"].append(dict(nodeId="", matrixRowMajor=list(BASE)))
+    job["poses"] = check(request, doc, job["poses"])
+    print("Base to local poses passed: 3 and 4 occurrences, placement preview and 10 rejections")
+
+
+def verify(server, installation, cam_exe, localize=False):
     with TemporaryDirectory() as temp:
         root = Path(temp).resolve()
         manifest = root / "case.mm.json"
@@ -113,7 +162,7 @@ def verify(server, installation, cam_exe):
         doc["nodes"][0]["model"] = "images/head.osd"
         job = dict(path=str(manifest), layout=load(EXAMPLE / "layout.json"), poses=load(EXAMPLE / "poses.json"))
         job["layout"]["bindings"].append(dict(nodeId="", target="Base"))
-        job["poses"]["placements"].insert(0, dict(nodeId="", matrixRowMajor=BASE))
+        job["poses"]["placements"].insert(0, dict(nodeId="", matrixRowMajor=list(BASE)))
         points = {"images/head.osd": HEAD, "images/slide.osd": SLIDE}
         (root / "images").mkdir()
         originals = {}
@@ -135,6 +184,8 @@ def verify(server, installation, cam_exe):
                     raise ValueError(text[:160])
                 return json.loads(text)
 
+            if localize:
+                check_localization(send, call, doc, job)
             for key in points:
                 info = call("inspect_osd", dict(path=str(root / key)))
                 if info["matrixRowMajor"] != list(OLD) or info["vertices"] != 12:
@@ -175,5 +226,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("server", "installation", "cam_exe"):
         parser.add_argument(arg, type=Path)
+    parser.add_argument("--localize", action="store_true", help="Derive the local placements from base-poses.json")
     args = parser.parse_args()
-    verify(*(path.resolve(strict=True) for path in (args.server, args.installation, args.cam_exe)))
+    verify(*(path.resolve(strict=True) for path in (args.server, args.installation, args.cam_exe)),
+           localize=args.localize)

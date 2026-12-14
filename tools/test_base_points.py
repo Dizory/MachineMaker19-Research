@@ -45,6 +45,16 @@ class BasePoints(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Static coordinates differ for X"):
                 compare_points(tetrahedron(SLIDE, wrong), self.chains["X"], "X", SLIDE, pose)
 
+    def test_independent_double_transform_examples(self):
+        # Research #1, comment 7692933840. Apply the source Matrix before the occurrence.
+        for target, points, expected in (("X", SLIDE, (52.125, 2.75, 18.75)),
+                                         ("Z", HEAD, (29.125, 7.75, 375.75))):
+            pose = self.poses[target]
+            image = tetrahedron(points, product(pose, OLD))
+            self.assertEqual(saved_points(image, self.chains[target])[0], expected)
+            with self.assertRaisesRegex(ValueError, "Static coordinates differ"):
+                compare_points(image, self.chains[target], target, points, pose)
+
     def test_translation_before_image_rotation(self):
         pose = self.poses["Z"]
         translate = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 400, 0, 0, 0, 1]
