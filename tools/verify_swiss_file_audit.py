@@ -92,6 +92,40 @@ def check_bounds(bounds, matrix, label):
     check_vector(upper, list(map(max, axes)), label + " max")
 
 
+def check_surface_separation(actual, fixed_matrix, rotating_matrix, effective_deg, label):
+    tolerance = 1e-8
+    require(isinstance(actual, dict), f"{label}: expected a separation object")
+    compare(["gapMm", "normalInX1", "status"], sorted(actual), f"{label} fields")
+    radians = math.radians(effective_deg)
+    sine, cosine = math.sin(radians), math.cos(radians)
+    axes = ((1, 0, 0), (0, 1, 0), (0, 0, 1), (0, cosine, sine), (0, -sine, cosine))
+    fixed_vertices = [transform_point(fixed_matrix, point) for point in POINTS]
+    rotating_vertices = [transform_point(rotating_matrix, point) for point in POINTS]
+    candidates = []
+    for axis in axes:
+        fixed = [math.fsum(a * b for a, b in zip(point, axis, strict=True)) for point in fixed_vertices]
+        rotating = [math.fsum(a * b for a, b in zip(point, axis, strict=True)) for point in rotating_vertices]
+        candidates.append((min(rotating) - max(fixed), axis))
+        candidates.append((min(fixed) - max(rotating), tuple(-value for value in axis)))
+
+    largest_gap = max(gap for gap, _ in candidates)
+    if largest_gap <= tolerance:
+        compare(dict(status="inconclusive", gapMm=None, normalInX1=None), actual, label)
+        return
+
+    compare("separated", actual["status"], f"{label} status")
+    check_number(actual["gapMm"], largest_gap, f"{label} gap")
+    require(actual["gapMm"] > tolerance, f"{label}: expected a gap above {tolerance} mm")
+    normal = actual["normalInX1"]
+    require(isinstance(normal, list) and len(normal) == 3 and all(type(value) in (int, float) for value in normal),
+            f"{label}: expected three numeric normal coordinates")
+    require(any(gap > tolerance and math.isclose(gap, largest_gap, rel_tol=0, abs_tol=tolerance)
+                and all(math.isclose(value, expected, rel_tol=0, abs_tol=tolerance)
+                        for value, expected in zip(normal, axis, strict=True))
+                for gap, axis in candidates),
+            f"{label}: normal {normal!r} does not match a largest gap from fixed to rotating")
+
+
 def verify(server, receipt, head=False):
     assembly = json.loads(read_artifact(receipt))
     reference = json.loads((FIXTURES / "type-a-final-home.json").read_text(encoding="utf-8"))
@@ -140,6 +174,7 @@ def verify(server, receipt, head=False):
                 second = pose.pop("rotatingToX1")
                 check_bounds(pose.pop("fixedBoundsMm"), first, "fixed")
                 check_bounds(pose.pop("rotatingBoundsMm"), second, "rotating")
+                separation = pose.pop("surfaceSeparation")
                 snaps = {branch: pose.pop(f"{branch}Snaps") for branch in BRANCHES}
                 check_number(pose.pop("effectiveDeg"), angle - 12.5, "effective angle")
                 compare(dict(frame="X1", units="mm", initialDeg=45.25, designDeg=12.5,
@@ -148,6 +183,7 @@ def verify(server, receipt, head=False):
                 check_matrix(first, fixed["localMatrixRowMajor"], f"{angle:g}° fixed audit pose")
                 check_matrix(second, multiply(rotation, multiply(neutral, rotating["localMatrixRowMajor"])),
                              f"{angle:g}° rotating audit pose")
+                check_surface_separation(separation, first, second, angle - 12.5, f"{angle:g}° surface separation")
                 point = transform_point(second, reference["sampleInOsd"])
                 check_point(transform_point(first, reference["sampleInOsd"]), reference["images"]["X1"]["point"], "X1")
                 check_point(point, transform_point(rotation, (34.75, 8.25, 76.25)), "B")
@@ -176,6 +212,7 @@ def verify(server, receipt, head=False):
                 check_vector(tip["readerNormal"], tuple(-v for v in normal), "B Snap reader normal")
                 poses.append(dict(angleDeg=angle, pointOnBInX1Mm=point,
                                   normalOnBInX1=tip["geometry"]["normal"],
+                                  surfaceSeparation=separation,
                                   snapCounts={branch: value["snapCount"] for branch, value in snaps.items()}))
     require(snapshot(assembly, receipt.parent, pins) == original, "Changed package")
     return dict(editorVersion=assembly["editorVersion"], audit=audit, poses=poses)
@@ -185,6 +222,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
     parser.add_argument("receipt", type=Path, help="swiss-osd-assembly.json from --node-images all --spindles --check-axes")
-    parser.add_argument("--head", action="store_true", help="Compare swissHeadDeg poses, bounds and Snaps after 0.2.0")
+    parser.add_argument("--head", action="store_true", help="Compare swissHeadDeg poses, bounds, separation and Snaps")
     args = parser.parse_args()
     print(json.dumps(verify(args.server.resolve(strict=True), args.receipt.resolve(strict=True), args.head), indent=2))

@@ -12,7 +12,7 @@ from verify_step_import_mcp import stdio_session
 from verify_swiss_final_load import image_path, snapshot
 from verify_swiss_manual_b_mcp import CENTER, FIXTURES, check_number
 from verify_swiss_osd_assembly import check_axis_comparison, check_fields, read_artifact
-from verify_swiss_osd_package import PARENTS, call, require
+from verify_swiss_osd_package import PARENTS, call, check_vector, require
 
 
 MANIFEST = "6aab326b9678d1b28e798e4aff6c4291ec291fd8377460e397ffa5df003074cd"
@@ -59,7 +59,15 @@ def verify(server, receipt):
             require(max(result["signedAxisGapsMm"]) < 0, "Expected overlapping axis-aligned bounds")
             theta = radians(angle)
             check_number(result["satGapMm"], 15 * cos(theta) - 5 * sin(theta) - 5, "rotating face gap")
-            poses.append(dict(angleDeg=angle, **result))
+            separation = head["surfaceSeparation"]
+            if expected == "separated":
+                compare("separated", separation["status"], "surface projection")
+                check_number(separation["gapMm"], result["satGapMm"], "gap in mm")
+                check_vector(separation["normalInX1"], [0, sin(theta), -cos(theta)], "fixed toward rotating")
+            else:
+                # Only the independent cube calculation can distinguish touching from overlap here.
+                compare(dict(status="inconclusive", gapMm=None, normalInX1=None), separation, "surface projection")
+            poses.append(dict(angleDeg=angle, surfaceSeparation=separation, **result))
     require(snapshot(assembly, receipt.parent, pins, manifest=MANIFEST) == original, "Changed package")
     return dict(editorVersion=assembly["editorVersion"], poses=poses, chChecked=False,
                 motionChecked=False, camVerified=False)
