@@ -72,7 +72,20 @@ def check_sections(raw, sources, native=False):
             pos = end
 
 
-def check_vertices(path, raw, sources, local_matrix, parent, x1_matrix):
+# Independent controls by @anzory in Research PR 1, issuecomment-7705967045.
+PEER = {
+    "fixed": {
+        (111, -28, 58): ((36.5, 93.75, 90.75), (36.5, 93.75, 90.75)),
+        (-69, 87, 37): ((-78.5, -86.25, 69.75), (-78.5, -86.25, 69.75)),
+    },
+    "rotating": {
+        (86, -41, 69): ((-64, 94, 37), (49.5, 19.1853010511, 142.4280971383)),
+        (-94, 76, 24): ((-19, -86, -80), (-67.5, -107.8578700709, 7.2059367087)),
+    },
+}
+
+
+def check_vertices(path, raw, sources, local_matrix, parent, x1_matrix, controls):
     _, saved_matrix, _ = split_pose(raw)
     check_matrix(saved_matrix, local_matrix, f"{path} stored local matrix")
     check_sections(raw, sources)
@@ -80,12 +93,19 @@ def check_vertices(path, raw, sources, local_matrix, parent, x1_matrix):
     vertices = [saved_points(data, []) for data in sources]
     n = 12 if len(sources[0]) == 536 else 24
     ordered = vertices[0][:n] + vertices[1][:n] + vertices[0][n:] + vertices[1][n:]
+    pending = dict(controls)
     for point, saved in zip(ordered, saved_points(raw, []), strict=True):
         check_point(saved, transform_point(local_matrix, point), f"{path} local vertex")
         check_point(transform_point(parent, saved), transform_point(x1_matrix, point), f"{path} X1 vertex")
+        if point in pending:
+            local, x1 = pending.pop(point)
+            check_point(saved, local, f"{path} independent local control")
+            check_point(transform_point(parent, saved), x1, f"{path} independent X1 control")
+    if pending:
+        raise ValueError(f"{path}: missing independent controls {pending}")
 
 
-def check_draft(send, root, scratch, request, geometry, models, parents, rotating, seen, version):
+def check_draft(send, root, scratch, request, geometry, models, parents, rotating, seen, version, peer):
     files_before, paths_before = inventory(root)
     result = call(send, TOOL, request)
     images, listed = result.pop("images"), result.pop("inventory")
@@ -145,7 +165,7 @@ def check_draft(send, root, scratch, request, geometry, models, parents, rotatin
         ("rotating", rotating, axis_b, multiply(swing, ASSEMBLY_TO_X1)),
     ):
         name = image_names[branch]
-        check_vertices(directory / name, files[name], sources[branch], local, parent, x1)
+        check_vertices(directory / name, files[name], sources[branch], local, parent, x1, peer.get(branch, {}))
 
     compare(dict(schema="mm.swiss-files/1", files=[
         dict(path=name, size=len(files[name]), sha256=digest(files[name])) for name in sorted(files)
@@ -231,6 +251,8 @@ def verify(server, version, root):
             occurrences = geometry["occurrences"]
             check_profiles(send, root, request, occurrences, receipt)
             labels = [identify(models[item["model"]], scale)[0] for item in occurrences]
+            if labels != [outer + inner for outer in order for inner in "AB"]:
+                raise ValueError(f"{order}: unexpected manifest order {labels}")
             for fixed_labels in ({"CA", "DA"}, {"CA", "CB"}):
                 bindings = [dict(nodeId=item["nodeId"], branch="fixed" if label in fixed_labels else "rotating")
                             for item, label in zip(occurrences, labels, strict=True)]
@@ -239,7 +261,8 @@ def verify(server, version, root):
                     args = dict(request, setup=setup(*angles), bindings=bindings[::-1])
                     verify_preview(send, args, geometry, f"{order} {angles}")
                     files, paths, images = check_draft(
-                        send, root, scratch, args, geometry, models, parents, rotating, seen, version
+                        send, root, scratch, args, geometry, models, parents, rotating, seen, version,
+                        PEER if fixed_labels == {"CA", "DA"} and angles == (45.25, 12.5) else {}
                     )
                     if baseline is not None and images != baseline:
                         raise ValueError(f"{order}: grouped OSD bytes changed with the setup angle")
