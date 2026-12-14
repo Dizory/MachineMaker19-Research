@@ -57,20 +57,64 @@ internal static class StepPairProbe
         finally { NativeLibrary.Free(module); }
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileStandardInfo
+    {
+        public long AllocationSize, EndOfFile;
+        public uint NumberOfLinks;
+        public byte DeletePending, Directory;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern bool GetFileInformationByHandleEx(Microsoft.Win32.SafeHandles.SafeFileHandle file,
+        int infoClass, out FileStandardInfo info, int size);
+
     private static byte[] Read(FileInfo file)
     {
         if (file.Attributes.HasFlag(FileAttributes.ReparsePoint) || file.Length is < 0 or > 4194304)
             throw new InvalidDataException("Unexpected file");
         using var stream = file.OpenRead();
+        if (!GetFileInformationByHandleEx(stream.SafeFileHandle, 1, out var info, Marshal.SizeOf<FileStandardInfo>()) ||
+            info.NumberOfLinks != 1 || info.Directory != 0 || info.EndOfFile != file.Length ||
+            File.GetAttributes(stream.SafeFileHandle).HasFlag(FileAttributes.ReparsePoint))
+            throw new InvalidDataException("Unsafe file");
         byte[] bytes = new byte[checked((int)file.Length)];
         stream.ReadExactly(bytes);
         if (stream.ReadByte() != -1) throw new InvalidDataException("Changed file");
         return bytes;
     }
 
+    private static void CollectErrors(FileInfo log, List<object> diagnostics)
+    {
+        var data = Read(log);
+        string text;
+        try { text = new UTF8Encoding(false, true).GetString(data); }
+        catch (DecoderFallbackException)
+        {
+            text = CodePagesEncodingProvider.Instance.GetEncoding(1251)!.GetString(data);
+        }
+        if (text.StartsWith('\uFEFF')) text = text[1..];
+        int line = 1;
+        // Match Python splitlines(), including CRLF as a single line ending.
+        for (int i = 0; i < text.Length; line++)
+        {
+            if (text.AsSpan(i).StartsWith("ERR:", StringComparison.Ordinal))
+            {
+                if (diagnostics.Count >= 65536) throw new InvalidDataException("Too many diagnostics");
+                diagnostics.Add(new { code = "converter_error", line });
+            }
+            int end = text.AsSpan(i).IndexOfAny("\n\r\v\f\u001c\u001d\u001e\u0085\u2028\u2029");
+            if (end < 0) break;
+            i += end + 1;
+            if (text[i-1] == '\r' && i < text.Length && text[i] == '\n') i++;
+        }
+    }
+
     private static void Manifest(string folder, string output)
     {
-        var models = new Dictionary<string, string>(StringComparer.Ordinal);
+        var models = new Dictionary<string, FileInfo>(StringComparer.Ordinal);
+        var ordered = new List<FileInfo>();
+        var messages = new List<FileInfo>();
         var diagnostics = new List<object>();
         var logs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -80,30 +124,26 @@ internal static class StepPairProbe
         FileInfo? tree = null;
         foreach (var dir in new[] { folder, output })
         {
-            foreach (var item in new DirectoryInfo(dir).EnumerateFileSystemInfos().OrderBy(i => i.Name, StringComparer.Ordinal))
+            var directory = new DirectoryInfo(dir);
+            if (directory.Attributes.HasFlag(FileAttributes.ReparsePoint)) throw new InvalidDataException("Link");
+            foreach (var item in directory.EnumerateFileSystemInfos())
             {
                 if (item.Attributes.HasFlag(FileAttributes.ReparsePoint)) throw new InvalidDataException("Link");
                 if (dir == folder && item is DirectoryInfo && item.FullName == output) continue;
                 if (item is not FileInfo f) throw new InvalidDataException("Unexpected directory");
                 if (dir == folder && f.Name == "pair.step") continue;
-                if (logs.Contains(f.Name))
-                {
-                    using var lines = new StringReader(Encoding.UTF8.GetString(Read(f)).TrimStart('\uFEFF'));
-                    for (int line = 1; lines.ReadLine() is string text; line++)
-                        if (text.StartsWith("ERR:", StringComparison.Ordinal))
-                            diagnostics.Add(new { code = "converter_error", line });
-                }
+                if (logs.Contains(f.Name)) messages.Add(f);
                 else if (dir == output && f.Name == "pair.step.JSON") tree = f;
                 else if (dir == output && models.Count < 2 && Regex.IsMatch(f.Name, @"\A[0-9a-f]{32}\.OSD\z"))
-                    models.Add(f.Name, Digest(Read(f)));
+                    models.Add(f.Name, f);
                 else throw new InvalidDataException("Unexpected converter output");
             }
         }
         if (tree is null || models.Count != 2) throw new InvalidDataException("Incomplete pair");
-        using var json = JsonDocument.Parse(Encoding.UTF8.GetString(Read(tree)).TrimStart('\uFEFF'),
+        var source = new UTF8Encoding(false, true).GetString(Read(tree));
+        using var json = JsonDocument.Parse(source.StartsWith('\uFEFF') ? source[1..] : source,
             new JsonDocumentOptions { MaxDepth = 16, AllowDuplicateProperties = false });
         var nodes = new List<object>();
-        var assets = new List<object>();
         void Visit(JsonElement entry, string id, string? parent)
         {
             if (nodes.Count >= 6 || entry.ValueKind != JsonValueKind.Object ||
@@ -115,8 +155,8 @@ internal static class StepPairProbe
             else
             {
                 // Use the enumerated files only. A raw Model value is never a path to open.
-                if (!models.Remove(model, out var sha256)) throw new InvalidDataException("Unmatched OSD");
-                assets.Add(new { path = model, sha256, ch = "not_requested" });
+                if (!models.Remove(model, out var image)) throw new InvalidDataException("Unmatched OSD");
+                ordered.Add(image);
             }
             nodes.Add(new { id, parent, name, model });
             var children = entry.GetProperty("Items");
@@ -126,8 +166,15 @@ internal static class StepPairProbe
         }
         Visit(json.RootElement, "", null);
         if (models.Count != 0 || nodes.Count is not (4 or 6)) throw new InvalidDataException("Unexpected pair shape");
+        foreach (var log in messages.OrderBy(f => f.DirectoryName == folder ? 0 : 1)
+                     .ThenBy(f => f.Name, StringComparer.OrdinalIgnoreCase))
+            CollectErrors(log, diagnostics);
+        var assets = ordered.Select(f => new { path = f.Name, sha256 = Digest(Read(f)), ch = "not_requested" }).ToArray();
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(
+            new { schema = "mm.assembly/1", units = "unknown", nodes, models = assets, diagnostics });
+        if (bytes.Length > 4194304) throw new InvalidDataException("Manifest too large");
         using var file = new FileStream(Path.Combine(output, "pair.mm.json"), FileMode.CreateNew, FileAccess.Write);
-        JsonSerializer.Serialize(file, new { schema = "mm.assembly/1", units = "unknown", nodes, models = assets, diagnostics });
+        file.Write(bytes);
     }
 
     private static int Main(string[] args)
@@ -138,8 +185,17 @@ internal static class StepPairProbe
         {
             string folder = Environment.CurrentDirectory;
             string input = Path.Combine(folder, "pair.step");
-            if (Directory.EnumerateFileSystemEntries(folder).Count() != 1 ||
-                new FileInfo(input).Length != 3757 || Digest(Read(new FileInfo(input))) != PairDigest)
+            if (new FileInfo(input).Length != 3757 || Digest(Read(new FileInfo(input))) != PairDigest)
+                throw new InvalidDataException("Expected private pair fixture");
+#if PAIR_TEST
+            // Only compiled by the temporary controls project. Never load a converter in replay mode.
+            if (args[0] == "replay")
+            {
+                Manifest(folder, Path.Combine(folder, "export"));
+                return 0;
+            }
+#endif
+            if (Directory.EnumerateFileSystemEntries(folder).Count() != 1)
                 throw new InvalidDataException("Expected private pair fixture");
             string output = Directory.CreateDirectory(Path.Combine(folder, "export")).FullName;
             ConvertPair(args[0], input, output);

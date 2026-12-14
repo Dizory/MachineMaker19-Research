@@ -30,13 +30,14 @@ PROJECT = """<Project Sdk="Microsoft.NET.Sdk">
 </Project>"""
 
 
-def build(root):
+def build(root, *, controls=False):
     root.mkdir()
     shutil.copyfile(Path(__file__).with_name("StepPairProbe.cs"), root / "Program.cs")
     (root / "PairProbe.csproj").write_text(PROJECT, encoding="utf-8")
     (root / "NuGet.Config").write_text(
         "<configuration><packageSources><clear/></packageSources></configuration>", encoding="utf-8")
-    subprocess.run(["dotnet", "build", "-c", "Release", "--disable-build-servers", "-v:q"], cwd=root,
+    extra = ["-p:DefineConstants=PAIR_TEST"] if controls else []
+    subprocess.run(["dotnet", "build", "-c", "Release", "--disable-build-servers", "-v:q", *extra], cwd=root,
                    check=True, timeout=90)
     return (root / "bin/Release/net10.0/PairProbe.dll").resolve(strict=True)
 

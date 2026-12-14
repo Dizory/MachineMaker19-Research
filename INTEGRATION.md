@@ -113,6 +113,8 @@
 
 Для [синтетической пары STEP](contracts/layout/README.md#экспорт-пары-из-step-напрямую-через-c) отдельный процесс C# создал OSD и манифест `mm.assembly/1` на 19.11.0 и 20.4.1. Независимый разбор Python и чтение в MCP подтвердили состав и геометрию обеих сборок. Это проба в Research без новой команды MCP.
 
+При [повторной сборке манифеста с тестовыми LogSTEP](contracts/layout/README.md#проверка-манифеста-с-диагностикой-logstep) наличие двух читаемых OSD не отменяет ошибок исходной сборки. На каждой установке прошли шесть сравнений через stdio и 15 отказов без записи манифеста. В исходных экспортах этой пары журналов не было.
+
 Для [версии редактора](contracts/layout/README.md#версия-редактора-в-новом-черновике) проверены PlayerSettings и штатная запись MachineCore на новых схемах. В локальных установках MachineMaker имеет версии 19.0.0.5 и 20.0.1.7. Восемь записей с чтением включают контроль без метки. В MCP 766ac2d метка ещё отсутствует. Открытие наших черновиков в интерфейсе пока не подтверждено.
 
 В [MCP f4b0967](https://github.com/Dizory/MachineMakerMcp/commit/f4b09671faab0633337851092ef62e1335c33f41) подключена справка [machine.editor_version редакции 1](https://github.com/anzory/MachineMaker19-Research/blob/444b783d02a4701551441825b43a06eefb01fc69/knowledge/topics/machine.editor_version.json) с [разрешения автора anzory](https://github.com/Dizory/MachineMaker19-Research/pull/11#issuecomment-7696694078). Все 12 файлов сверены с [единым набором e88cc29](https://github.com/anzory/MachineMaker19-Research/tree/e88cc299fe3577697fc207a66d701f2330d1ab6f/knowledge/topics) и ответами stdio. На обеих установках прошли по 48 тестов Release. Изменение касается только справки, генератором метки пока служит исследовательская проба.
