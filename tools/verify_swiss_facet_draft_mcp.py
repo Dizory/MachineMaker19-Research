@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from swiss_facet_inputs import DEFAULT_BRANCHES, DIMENSIONS, MANIFEST_SHA, PINS, SOURCE, SPLITS, prepare
+from swiss_facet_inputs import DEFAULT_BRANCHES, DIMENSIONS, MANIFEST_SHA, PINS, POSES, SOURCE, SPLITS, prepare
 from swiss_pair_images import CASES as SAVED_CASES
 from verify_base_points import saved_points
 from verify_layout import compare
@@ -108,13 +108,26 @@ def check_rejections(send, root, source, request):
     before = inventory(root)
     bindings = request["bindings"]
     first, second, third = bindings
-    shifted = list(FRAME["matrixRowMajor"])
-    shifted[3] += 1
+    pose = request["assemblyToX1"]
+    matrix = pose["matrixRowMajor"]
+    scaled = list(matrix)
+    scaled[:3] = [2 * value for value in matrix[:3]]
+    reflected = list(matrix)
+    reflected[:3] = [-value for value in matrix[:3]]
+    projective = list(matrix)
+    projective[12] = 1
+    remote = list(matrix)
+    remote[3] = 1e30
     for changes, error in (
         (dict(manifestSha256="0" * 64), "STEP_MANIFEST_MISMATCH"),
         (dict(setup=setup(0, 0, thickness=0)), PROFILE),
         (dict(setup=setup(0, 0, thickness=-1)), PROFILE),
-        (dict(assemblyToX1=dict(FRAME, matrixRowMajor=shifted)), PROFILE),
+        (dict(assemblyToX1=dict(pose, matrixRowMajor=scaled)), PROFILE),
+        (dict(assemblyToX1=dict(pose, matrixRowMajor=reflected)), PROFILE),
+        (dict(assemblyToX1=dict(pose, matrixRowMajor=projective)), PROFILE),
+        (dict(assemblyToX1=dict(pose, matrixRowMajor=remote)), "SWISS_DIMENSION_PRECISION"),
+        (dict(assemblyToX1=dict(pose, frame="assembly")), PROFILE),
+        (dict(assemblyToX1=dict(pose, units="inch")), PROFILE),
         (dict(bindings=[dict(row, branch="fixed") for row in bindings]), PROFILE),
         (dict(bindings=[dict(row, branch="rotating") for row in bindings]), PROFILE),
         (dict(bindings=[first, second]), PROFILE),
@@ -160,19 +173,13 @@ def check_rejections(send, root, source, request):
     unchanged(root, before)
 
 
-def verify_profile(server, version, root, parents, seen, dimension=None, *, branches=DEFAULT_BRANCHES):
+def verify_profile(server, version, root, parents, seen, *, center=CENTER, thickness=10, cases=CASES,
+                   frame=FRAME, branches=DEFAULT_BRANCHES, pins=PINS, saved_pins=SAVED_PINS,
+                   rejections=False, reverse_bindings=False):
     root.mkdir()
-    if dimension is None:
-        center, thickness, cases = CENTER, 10, CASES
-        pins, saved_pins = PINS, SAVED_PINS
-    else:
-        center, thickness, angles, input_sha, saved_sha = dimension
-        cases = (angles,)
-        pins, saved_pins = dict(PINS, AxisB=input_sha), dict(SAVED_PINS, AxisB=saved_sha)
-    if branches != DEFAULT_BRANCHES:
-        pins, saved_pins = SPLITS[branches]
     inputs, occurrences, previews = prepare(
-        server, version, root, cases=cases, center=center, thickness=thickness, branches=branches, pins=pins)
+        server, version, root, cases=cases, center=center, thickness=thickness, frame=frame,
+        branches=branches, pins=pins)
     check_inputs(root, inputs, pins)
     work, scratch = root / "STEP inputs", root / "server temp"
     source = work / "pair-distinct.step"
@@ -180,20 +187,22 @@ def verify_profile(server, version, root, parents, seen, dimension=None, *, bran
         raise ValueError("Unexpected pair-distinct source SHA-256")
     bindings = [dict(nodeId=row["nodeId"], branch=row["branch"]) for row in occurrences]
     request = dict(path=str(source), sourceSha256=SOURCE, manifestSha256=MANIFEST_SHA,
-                   setup=setup(0, 0, center=center, thickness=thickness), assemblyToX1=FRAME,
+                   setup=setup(0, 0, center=center, thickness=thickness), assemblyToX1=frame,
                    bindings=bindings)
     installation = Path(os.environ["ProgramData"]) / f"Sprut Technology/SprutCAM/Version {version}/MachineMaker"
     cam = Path(os.environ["ProgramFiles"]) / f"Sprut Technology/SprutCAM {version}/Bin64/sc.exe"
+    expected = inventory(root)
     with patch.dict(os.environ, MM_CAM_EXE=str(cam)), stdio_session(server, installation, work, scratch) as send:
         tool, = [entry for entry in send("tools/list", {})["tools"] if entry["name"] == TOOL]
         schema = tool["inputSchema"]
         if (tool.get("annotations", {}).get("readOnlyHint") is not False
                 or set(schema["required"]) != set(request) or set(schema["properties"]) != set(request)):
             raise ValueError(f"Unexpected {TOOL} schema or annotations")
+        unchanged(root, expected)
         requests = [(angles, bindings) for angles in cases]
-        if dimension is None:
+        if rejections:
             check_rejections(send, root, source, request)
-        if dimension is None or branches != DEFAULT_BRANCHES:
+        if reverse_bindings:
             requests.append((cases[0], bindings[::-1]))
         for angles, ordered_bindings in requests:
             args = dict(request, setup=setup(*angles, center=center, thickness=thickness),
@@ -207,13 +216,22 @@ def verify_profile(server, version, root, parents, seen, dimension=None, *, bran
 def verify(server, version, root):
     parents, _ = reference(version)
     seen = set()
-    verify_profile(server, version, root / "standard", parents, seen)
-    for index, dimension in enumerate(DIMENSIONS, start=1):
-        verify_profile(server, version, root / f"dimensions {index}", parents, seen, dimension)
+    verify_profile(server, version, root / "standard", parents, seen, rejections=True, reverse_bindings=True)
+    for index, (center, thickness, angles, input_sha, saved_sha) in enumerate(DIMENSIONS, start=1):
+        verify_profile(server, version, root / f"dimensions {index}", parents, seen,
+                       center=center, thickness=thickness, cases=(angles,),
+                       pins=dict(PINS, AxisB=input_sha), saved_pins=dict(SAVED_PINS, AxisB=saved_sha))
+    center, thickness, angles = DIMENSIONS[0][:3]
     split_branches = {branches for branches in product(PARENTS, repeat=3) if len(set(branches)) == 2}
     for branches in sorted(split_branches - {DEFAULT_BRANCHES}):
+        pins, saved_pins = SPLITS[branches]
         verify_profile(server, version, root / "-".join(branches), parents, seen,
-                       DIMENSIONS[0], branches=branches)
+                       center=center, thickness=thickness, cases=(angles,), branches=branches,
+                       pins=pins, saved_pins=saved_pins, reverse_bindings=True)
+    for name, frame, branches, pins, saved_pins in POSES:
+        directory = root / f"pose {name} {'-'.join(branches)}"
+        verify_profile(server, version, directory, parents, seen, center=center, thickness=thickness,
+                       cases=(angles,), frame=frame, branches=branches, pins=pins, saved_pins=saved_pins)
     print(version, len(seen), "Swiss facet drafts, 108 X1 coordinates each, preserved after EOF")
 
 

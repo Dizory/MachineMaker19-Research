@@ -8,7 +8,7 @@ import struct
 from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
 
-from swiss_facet_inputs import DEFAULT_BRANCHES, DIMENSIONS, PINS, SPLITS, prepare
+from swiss_facet_inputs import DEFAULT_BRANCHES, DIMENSIONS, PINS, POSES, SPLITS, prepare
 from verify_base_points import saved_points
 from verify_milling_worker import split_pose
 from verify_step_facet_package_mcp import digest
@@ -54,7 +54,7 @@ def check_pose(pose, angles, center, thickness, output, seen):
     return path
 
 
-def check_images(path, axis_b, inputs, expected, pins):
+def check_images(path, axis_b, inputs, expected, pins, *, check_known_changes=True):
     hashes = {}
     coordinates = 0
     max_error = 0
@@ -67,16 +67,16 @@ def check_images(path, axis_b, inputs, expected, pins):
         if sha != pins[parent]:
             raise ValueError(f"{image}: expected SHA-256 {pins[parent]}, got {sha}")
 
-        # The two known rotations of pair-distinct yield the same byte changes
-        # for every grouping. Check them against the actual saved stream.
-        predicted = bytearray(original)
-        if parent == "AxisX1":
-            for index in (0, 5):
-                struct.pack_into("<d", predicted, 106 + 8 * index, 2 ** -52)
-        else:
-            predicted[113] = predicted[145] = 0
-        if predicted != saved:
-            raise ValueError(f"{image}: unexpected MachineCore changes")
+        if check_known_changes:
+            # The original pair-distinct frame yields the same byte changes for every grouping.
+            predicted = bytearray(original)
+            if parent == "AxisX1":
+                for index in (0, 5):
+                    struct.pack_into("<d", predicted, 106 + 8 * index, 2 ** -52)
+            else:
+                predicted[113] = predicted[145] = 0
+            if predicted != saved:
+                raise ValueError(f"{image}: unexpected MachineCore changes")
 
         body, matrix, start = split_pose(original)
         saved_body, saved_matrix, offset = split_pose(saved)
@@ -106,18 +106,21 @@ def verify(server, version, root):
     if set(SPLITS) != expected_splits:
         raise ValueError("Expected all six pair-distinct assignments with both branches populated")
 
-    cases = [(0, *DIMENSIONS[0][:3], branches, pins, saved_pins)
+    cases = [(0, *DIMENSIONS[0][:3], branches, pins, saved_pins, None, None)
              for branches, (pins, saved_pins) in SPLITS.items()]
     cases.extend((index, center, thickness, angles, DEFAULT_BRANCHES,
-                  dict(PINS, AxisB=input_b_sha), dict(SAVED_PINS, AxisB=saved_b_sha))
+                  dict(PINS, AxisB=input_b_sha), dict(SAVED_PINS, AxisB=saved_b_sha), None, None)
                  for index, (center, thickness, angles, input_b_sha, saved_b_sha)
                  in enumerate(DIMENSIONS[1:], start=1))
-    for case_number, (index, center, thickness, angles, branches, pins, saved_pins) in enumerate(cases):
+    cases.extend((0, *DIMENSIONS[0][:3], branches, pins, saved_pins, name, frame)
+                 for name, frame, branches, pins, saved_pins in POSES)
+    for case_number, (index, center, thickness, angles, branches, pins, saved_pins, name, frame) in enumerate(cases):
         profile = root / f"profile-{case_number}"
         profile.mkdir()
+        frame_options = {"frame": frame} if name is not None else {}
         inputs, occurrences, previews = prepare(
             server, version, profile, cases=(angles,), center=center, thickness=thickness,
-            branches=branches, pins=pins,
+            branches=branches, pins=pins, **frame_options,
         )
         expected = preview_groups(occurrences, previews[angles], branches)
         check_inputs(profile, inputs, pins=pins)
@@ -127,12 +130,13 @@ def verify(server, version, root):
         output = profile / "schemes"
         pose, = json.loads((output / "poses.json").read_text(encoding="utf-8-sig"))
         path = check_pose(pose, angles, center, thickness, output, seen)
-        check_stages(pose, pins, saved_pins)
         error = frame_error(pose, zero, center)
         if error > 1e-8:
             raise ValueError(f"{path}: AxisB or socket matrix error {error}")
         max_frame = max(max_frame, error)
-        hashes, error = check_images(path, pose["AxisB"], inputs, expected, saved_pins)
+        hashes, error = check_images(path, pose["AxisB"], inputs, expected, saved_pins,
+                                     check_known_changes=name is None)
+        check_stages(pose, pins, saved_pins)
         max_x1 = max(max_x1, error)
         for parent, sha in hashes.items():
             print(version, angles, branches, parent, "input", pins[parent], "saved", sha, flush=True)

@@ -80,8 +80,49 @@ SPLITS = {
 }
 
 
+# Neutral poses in X1 at the first dimension profile. Hashes refer to actual files.
+POSES = (
+    ("identity", dict(FRAME, matrixRowMajor=[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+     ("fixed", "rotating", "rotating"),
+     dict(AxisX1="d61519795b18d60d9bc55183513511e0a4859a295195e83be5d37a2c7e8b8c6e",
+          AxisB="aa9f577893a695eb60ac64bfecf2e70b3ebd0c2d2751932c20fea4c6f0168f94"),
+     dict(AxisX1="d61519795b18d60d9bc55183513511e0a4859a295195e83be5d37a2c7e8b8c6e",
+          AxisB="96e067a572f06ba1a2b2aac38b8a9a82a3cfabb6e21db4e61721b5f5bbefbfc9")),
+    ("shifted-z90", dict(FRAME, matrixRowMajor=[0, -1, 0, 9.5, 1, 0, 0, -17.25, 0, 0, 1, 32.75, 0, 0, 0, 1]),
+     ("rotating", "fixed", "rotating"),
+     dict(AxisX1="0e2a123ab6ffb8f1fea187ff90b6f638872a6e08bad41b6dcb9a4cb7e5bcbd72",
+          AxisB="78ed034aaff4991a30ea8aa99cccdd0da742a1e27bef35980bd7c2f744370b51"),
+     dict(AxisX1="03226c495f380142f053b1abaed4c3586f3afd51c4876043de945ee535c87615",
+          AxisB="a5328ad8b3fb2089e3b0b2b4a9c8196798f14a188c9b0ac10113259ffb05e57a")),
+    ("tilted-x", dict(FRAME, matrixRowMajor=[1, 0, 0, 12.25, 0, 0.8, -0.6, -7.5, 0, 0.6, 0.8, 18, 0, 0, 0, 1]),
+     ("fixed", "fixed", "rotating"),
+     dict(AxisX1="b45423f0a34587a75788d63288f28f0f4d298f921d142364877e68375ead797c",
+          AxisB="42a99358528d780f2fc1d908f9cb58910a5dc15f6924469980782a0a90717233"),
+     dict(AxisX1="f6e20c11995d4268253af41b00f3eb6e6dfbd140dd546e9ded33829d4cc89b0a",
+          AxisB="e208b7b0e4019984133453016811777cb2fca012237ad60f5de15d81b1115edd")),
+    ("permuted", dict(FRAME, matrixRowMajor=[0, 0, 1, -1.25, 1, 0, 0, 9, 0, 1, 0, 11.5, 0, 0, 0, 1]),
+     ("rotating", "rotating", "fixed"),
+     dict(AxisX1="ab9d3b8bb163a53884340e428b7e0544aee15d5f8f9eb81965001f7c0253c575",
+          AxisB="47ae07c9ab63893877ba26eb65c1be8412520aca949ab0c5b5852330dd2aa518"),
+     dict(AxisX1="ab9d3b8bb163a53884340e428b7e0544aee15d5f8f9eb81965001f7c0253c575",
+          AxisB="65eed6a7fcd3a7ef8c9a3968218304a8d32a029d854b458f660b475a18dfcabd")),
+    ("half-turn", dict(FRAME, matrixRowMajor=[-1, 0, 0, -4.5, 0, 1, 0, 6.25, 0, 0, -1, -8.75, 0, 0, 0, 1]),
+     ("fixed", "rotating", "fixed"),
+     dict(AxisX1="6d2b16e450c8eb547cf93a03d428b9b087062c2771c604149a62c5fb0bdcb8af",
+          AxisB="5e31c0a4a085c54c693c0ed7e3d0f81c816886828fed637a82e5eb36d138c873"),
+     dict(AxisX1="6d2b16e450c8eb547cf93a03d428b9b087062c2771c604149a62c5fb0bdcb8af",
+          AxisB="d3ea1de1a08f314026d98b7cec3760fe4dbfc06b621802ad291b0a85b46ad8ad")),
+    ("compound", dict(FRAME, matrixRowMajor=[0.6, -0.64, 0.48, -17.5, 0.8, 0.48, -0.36, 30.125, 0, 0.6, 0.8, 3.75, 0, 0, 0, 1]),
+     ("rotating", "fixed", "fixed"),
+     dict(AxisX1="4bad879de72526915fd2a10b9a1884931974a4b1d5d8efd00313feec614ddced",
+          AxisB="db47a92d1456cb69384fba3689b41bffea61d627b148bbdc2f135edc8fb0a702"),
+     dict(AxisX1="d9f85d6cb1fde79f477a7e1bb1c2d5084d7ec8fd4449acb761ab5b4fcd6d0ba8",
+          AxisB="e0b9f876c204df803545dab708693d1b7a0ac9c47182ebcc2fdadc3f893343fe")),
+)
+
+
 def prepare(server: Path, version: str, root: Path, cases=CASES, *, center=CENTER, thickness=10,
-            pins=PINS, branches=DEFAULT_BRANCHES):
+            pins=PINS, branches=DEFAULT_BRANCHES, frame=FRAME):
     """Stage two verified OSDs and return their bytes, occurrences, and placements by angle."""
     if version not in VERSIONS:
         raise ValueError(f"Unsupported fixture version: {version!r}")
@@ -112,7 +153,7 @@ def prepare(server: Path, version: str, root: Path, cases=CASES, *, center=CENTE
     source = work / "pair-distinct.step"
     source.write_bytes(raw)
     request = dict(path=str(source), sourceSha256=SOURCE, manifestSha256=MANIFEST_SHA,
-                   setup=setup(0, 0, thickness, center), assemblyToX1=FRAME, bindings=bindings)
+                   setup=setup(0, 0, thickness, center), assemblyToX1=frame, bindings=bindings)
     inputs, previews = {}, {}
     with stdio_session(server, installation, work, scratch) as send:
         report = call(send, CREATE, request)
