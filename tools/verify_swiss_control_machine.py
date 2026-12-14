@@ -123,11 +123,16 @@ def audit_control(send, assembly, files):
         require(link["referencesValid"] and link["ch"]["status"] == "unassigned", parent)
         check_fields(dict(status="ok", surfaceTriangles=24 if parent in ("AxisX1", "AxisB") else 4),
                      link["osd"], parent)
+    result = call(send, "audit_machine_files", **assembly["auditArguments"],
+                  swissHeadAnglesDeg=list(ANGLES), expectedAxes=axes())
+    heads = result.pop("swissHeads")
+    comparison = result.pop("xmlAxisComparison")
+    check_fields(dict(matches=True, comparedCount=9, comparedFields=27, differences=[], unresolved=[]),
+                 comparison, "XML axis parameters")
+    compare(audit, result, "same files at all four angles")
     poses = []
-    for angle in ANGLES:
-        result = call(send, "audit_machine_files", **assembly["auditArguments"], swissHeadDeg=angle)
-        head = result.pop("swissHead")
-        compare(audit, result, f"same files at {angle}")
+    for angle, head in zip(ANGLES, heads, strict=True):
+        compare(angle, head["angleDeg"], "requested angle order")
         holders = head["holders"]
         check_matrix(holders["lathe7"], LATHE, "fixed holder")
         check_matrix(holders["axial11"], expected_axial(angle, design=0), "rotating holder")

@@ -2,7 +2,7 @@
 
 Этот пример собирает девять осей и десять моделей OSD. У головки две части. Два куба закреплены на X1, ещё два поворачиваются вместе с ручной осью B в пределах 0…90°. Начальный угол равен 45.25°, проектный угол равен 0°.
 
-Нужен [MachineMakerMcp из ветки разработки](https://github.com/Dizory/MachineMakerMcp/tree/477c55d57685206516de0d4c09c5f47840048e2f) под Windows. Вторая бета 0.2.0 вышла до поддержки группировки. Для предпросмотра и создания изображений достаточно MCP. Python и плагины не требуются. Полная сборка использует MachineCore из совместимой установки MachineMaker.
+Нужен [MachineMakerMcp из ветки разработки](https://github.com/Dizory/MachineMakerMcp/tree/99fd4bbd172669ee9ccd01c9db2b590ffceea9f0) под Windows. Вторая бета 0.2.0 вышла до поддержки группировки. Для предпросмотра и создания изображений достаточно MCP. Python и плагины не требуются. Полная сборка использует MachineCore из совместимой установки MachineMaker.
 
 ## Как запустить встроенный пример
 
@@ -25,16 +25,16 @@
 | 1. `preview_swiss_osd_package` | [preview.json](preview.json) | В `placements` у `/Items/0` и `/Items/2` указан `AxisB`, у `/Items/1` и `/Items/3` указан `AxisX1`. При 45.25° первая точка третьей детали в X1 близка к [52.5, −11.842867, 44.172522] мм. |
 | 2. `create_swiss_osd_images` | [images.json](images.json) | В новом временном каталоге появятся два файла по 2369 байт. У каждого по два источника и 16 привязок. |
 | 3. `assemble_swiss_osd_package` | [assemble.json](assemble.json) | Для `MM19_HOME` и `MM_CAM_EXE` выберите одну установку. Сохраните из ответа `directory`, `xmlPath` и `auditArguments`. Ожидается `axisComparison.matches=true` для девяти осей. |
-| 4. `audit_machine_files` | Поля из полученного `auditArguments`, дополненные `swissHeadDeg` и массивом `expectedAxes` из [assemble.json](assemble.json) | Укажите сначала 52, затем 90. Используйте одни и те же файлы и хеши. Ожидаются `imageComparison.matchedCount=10` и `xmlAxisComparison.comparedFields=27` без расхождений. |
+| 4. `audit_machine_files` | Поля из полученного `auditArguments`, дополненные `"swissHeadAnglesDeg": [0, 45.25, 52, 90]` и массивом `expectedAxes` из [assemble.json](assemble.json) | В `swissHeads` ожидаются четыре положения в заданном порядке. Ожидаются `imageComparison.matchedCount=10` и `xmlAxisComparison.comparedFields=27` без расхождений. |
 
-В шаге 3 сервер сам создаёт обе модели головки из исходных четырёх кубов. Не подставляйте файлы шага 2 вместо них. В шаге 4 передавайте поля `auditArguments` на верхнем уровне запроса. Для изменения угла достаточно изменить `swissHeadDeg`. Записанное в XML начальное значение B останется 45.25°.
+В шаге 3 сервер сам создаёт обе модели головки из исходных четырёх кубов. Не подставляйте файлы шага 2 вместо них. В шаге 4 передавайте поля `auditArguments` на верхнем уровне запроса. Для одной позы можно заменить массив полем `"swissHeadDeg": 52` и прочитать `swissHead`. Записанное в XML начальное значение B останется 45.25°.
 
 | Файл шага 2 | SHA-256 |
 |---|---|
 | AxisB.osd | `7b516f29bd4e6cba13883e943aeed7e8f8f890feae3efc4c999ef74686e6d5b3` |
 | AxisX1.osd | `b98677444dee4eb5b173ec89febbfdd0afaef01cc591d2b099e30bf7ead2a075` |
 
-При 52° ожидается `swissHead.surfaceSeparation.gapMm` около 0.294868 мм. При 90° результат `inconclusive` означает, что по проекциям зазор не доказан. Оболочки CH здесь отсутствуют, поэтому `complete=false` ожидаемо. Проверка статическая. Движения и столкновения в SprutCAM остаются непроверенными.
+В массиве из шага 4 поле `swissHeads[2].surfaceSeparation.gapMm` при 52° равно примерно 0,294868 мм. При 90° результат `inconclusive` означает, что по проекциям зазор не доказан. Оболочки CH здесь отсутствуют, поэтому `complete=false` ожидаемо. Проверка статическая. Движения и столкновения в SprutCAM остаются непроверенными.
 
 ## Происхождение данных
 
