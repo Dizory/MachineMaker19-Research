@@ -3,11 +3,16 @@
 param($Machine, [string] $Folder, [string] $Variant, [string] $Triangle, [switch]$RenameB, [string] $Blocks,
       [switch] $HolderPoses, [double] $Initial, [double] $Design, [switch] $SocketPairs, [double] $Thickness = 10,
       [string] $PairInputs, [switch] $MeasureAngles, [double[]] $MeasureCenter, [switch] $ProbeFixed,
-      [switch] $ImageStages, [switch] $HolderStages)
+      [switch] $ImageStages, [switch] $HolderStages, [ValidateRange(0,2)] [int] $HolderProfile)
 $ErrorActionPreference = 'Stop'
 if ($MeasureAngles -and (!$PairInputs -or !$HolderPoses)) { throw 'Expected a Pair angle probe' }
 if ($MeasureCenter -and (!$PairInputs -or !$HolderPoses -or !$SocketPairs -or $MeasureCenter.Length -ne 3)) {
     throw 'Expected three coordinates for the Pair dimension probe'
+}
+$measureHolderPositions = $PSBoundParameters.ContainsKey('HolderProfile')
+if ($measureHolderPositions -and (!$HolderStages -or !$MeasureCenter -or !$PairInputs -or
+    !$HolderPoses -or !$SocketPairs -or $Blocks -ne 'Main' -or $MeasureAngles -or $ProbeFixed)) {
+    throw 'A holder profile requires a separate Pair facet probe with holder stages'
 }
 $save = [Assets.Scripts.Model.Assembly.AssemblySerializationSession]::new()
 $load = [Assets.Scripts.Model.Assembly.AssemblyDeserializationSession]::new()
@@ -65,13 +70,21 @@ if ($HolderPoses) {
     }
 }
 if ($Blocks) {
+    if ($measureHolderPositions) {
+        $holderPositions = switch ($HolderProfile) {
+            0 { @{ 7 = @(4.25,-5.5,6.75); 11 = @(-7.125,8.25,-9.5) } }
+            1 { @{ 7 = @(0.1,-0.2,0.3); 11 = @(0,0,0) } }
+            2 { @{ 7 = @(0.0009765625,-0.0009765625,0.001953125); 11 = @(89.9990234375,0.1,-89.9990234375) } }
+        }
+    }
     function Add-ProbeHolder($block, [int]$number) {
         $block.Enabled = $true
         $holder = [Assets.Scripts.Model.MachineNodeType.ToolHolderNode]::new($Machine)
         $holder.Name = "Test$number"
         $holder.N = $number
         [void]$holder.ConnectToNode($block, 'Fixed')
-        $point = [MachineCore.Mathematics.Vector3D]::new(1,2,3)
+        $x, $y, $z = if ($measureHolderPositions) { $holderPositions[$number] } else { 1,2,3 }
+        $point = [MachineCore.Mathematics.Vector3D]::new($x,$y,$z)
         $holder.Location.SetPosition([ref]$point)
     }
     if ($Blocks -in 'AtLimit','OverLimit') {
@@ -248,9 +261,10 @@ if ($Blocks) {
     $savedPoint = @($params[0].X.DefaultValue,$params[0].Y.DefaultValue,$params[0].Z.DefaultValue) -join ' '
     $readPoint = @($val.X,$val.Y,$val.Z) -join ' '
     if ($params.Count -ne 1 -or $params[0].N.DefaultValue -ne [string]$main[0].N -or
-        $savedPoint -ne $(if ($Blocks -eq 'Sub') {'-1 -2 3'} else {'-2 -1 -3'}) -or
-        $readPoint -ne $(if ($Blocks -eq 'Sub') {'2 1 -3'} else {'1 2 3'}) -or
-        (@($lathe.X,$lathe.Y,$lathe.Z) -join ' ') -ne '1 2 3') {
+        (!$measureHolderPositions -and (
+            $savedPoint -ne $(if ($Blocks -eq 'Sub') {'-1 -2 3'} else {'-2 -1 -3'}) -or
+            $readPoint -ne $(if ($Blocks -eq 'Sub') {'2 1 -3'} else {'1 2 3'}) -or
+            (@($lathe.X,$lathe.Y,$lathe.Z) -join ' ') -ne '1 2 3'))) {
         throw "Unexpected holder position $path"
     }
     if ($HolderPoses) {

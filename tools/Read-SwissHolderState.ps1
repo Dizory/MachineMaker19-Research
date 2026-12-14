@@ -43,6 +43,7 @@ foreach ($blockName in $blockNames) {
             $holderRows.Add([pscustomobject]@{
                 Block = $blockName
                 N = $child.PSObject.Properties['N']?.Value
+                ToolNumber = $child.PSObject.Properties['ToolNumber']?.Value
                 Type = $child.GetType().FullName
                 ParentMatches = [object]::ReferenceEquals($child.GetParent(), $block)
                 ConnectionType = [string]$child.GetIncomingConnectionType()

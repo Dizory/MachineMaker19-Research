@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from swiss_facet_inputs import DEFAULT_BRANCHES, DIMENSIONS, MANIFEST_SHA, PINS, POSES, SOURCE, SPLITS, prepare
 from swiss_pair_images import CASES as SAVED_CASES
+from swiss_holder_reference import CONTROL_POSITION, POSITIONS, expected_xml, holder_frames, xml_points
 from verify_base_points import saved_points
 from verify_layout import compare
 from verify_milling_worker import split_pose
@@ -20,7 +21,7 @@ from verify_swiss_facet_core import check_inputs, preview_groups
 from verify_swiss_facet_mcp import FRAME, fixtures
 from verify_swiss_grouped_mcp import EDITOR_VERSIONS
 from verify_swiss_local_reference import reference
-from verify_swiss_manual_b_mcp import CENTER, IDENTITY, check_matrix, multiply, rotate_about_center, setup
+from verify_swiss_manual_b_mcp import CENTER, IDENTITY, check_matrix, multiply, preview, rotate_about_center, setup
 from verify_swiss_placements_mcp import check_point, transform_point
 
 
@@ -59,6 +60,9 @@ def check_draft(send, root, scratch, request, inputs, occurrences, points, paren
                  editorVerified=False, camVerified=False, motionChecked=False, chChecked=False), result)
     value = request["setup"]
     effective, center = check_xml(xml, value, editor_version, guid, seen)
+    positions = value.get("holderPositionsMm", dict(lathe7=CONTROL_POSITION, axial11=CONTROL_POSITION))
+    if xml_points(xml) != expected_xml(positions["lathe7"], positions["axial11"]):
+        raise ValueError(f"{xml}: wrong holder positions")
     neutral_parent = list(parents[0, 0])
     neutral_parent[3:12:4] = center
     axis_b = multiply(rotate_about_center(effective, center), neutral_parent)
@@ -107,6 +111,15 @@ def check_draft(send, root, scratch, request, inputs, occurrences, points, paren
 
 def check_rejections(send, root, source, request):
     before = inventory(root)
+    for holders in (None, {}, dict(lathe7=[1, 2, 3]), dict(lathe7=[1, 2], axial11=[1, 2, 3])):
+        call(send, TOOL, dict(request, setup=dict(request["setup"], holderPositionsMm=holders)), PROFILE)
+        unchanged(root, before)
+    for index in range(6):
+        points = [list(row) for row in POSITIONS[0]]
+        points[index // 3][index % 3] = 89.9990234375
+        value = dict(request["setup"], holderPositionsMm=dict(lathe7=points[0], axial11=points[1]))
+        call(send, TOOL, dict(request, setup=value), "SWISS_HOLDER_PRECISION")
+        unchanged(root, before)
     bindings = request["bindings"]
     first, second, third = bindings
     pose = request["assemblyToX1"]
@@ -176,7 +189,7 @@ def check_rejections(send, root, source, request):
 
 def verify_profile(server, version, root, parents, seen, *, center=CENTER, thickness=10, cases=CASES,
                    frame=FRAME, branches=DEFAULT_BRANCHES, pins=PINS, saved_pins=SAVED_PINS,
-                   rejections=False, reverse_bindings=False):
+                   rejections=False, reverse_bindings=False, holders=None):
     root.mkdir()
     inputs, occurrences, previews = prepare(
         server, version, root, cases=cases, center=center, thickness=thickness, frame=frame,
@@ -208,10 +221,17 @@ def verify_profile(server, version, root, parents, seen, *, center=CENTER, thick
         for angles, ordered_bindings in requests:
             args = dict(request, setup=setup(*angles, center=center, thickness=thickness),
                         bindings=ordered_bindings)
+            if holders is not None:
+                args["setup"]["holderPositionsMm"] = dict(lathe7=holders[0], axial11=holders[1])
+                actual = preview(send, args["setup"], "custom holder preview")
+                for key, matrix in holder_frames(version, *angles, center, thickness, *holders).items():
+                    check_matrix(actual[key], matrix, key)
+                unchanged(root, expected)
             points = preview_groups(occurrences, previews[angles], branches)
             expected = check_draft(send, root, scratch, args, inputs, occurrences, points,
                                    parents, version, seen, pins, saved_pins)
     unchanged(root, expected)
+    check_inputs(root, inputs, pins)
 
 
 def verify(server, version, root):
@@ -221,6 +241,11 @@ def verify(server, version, root):
     for index, (center, thickness, angles, input_sha, saved_sha) in enumerate(DIMENSIONS, start=1):
         verify_profile(server, version, root / f"dimensions {index}", parents, seen,
                        center=center, thickness=thickness, cases=(angles,),
+                       pins=dict(PINS, AxisB=input_sha), saved_pins=dict(SAVED_PINS, AxisB=saved_sha))
+        holders = (POSITIONS[0], POSITIONS[0], POSITIONS[1],
+                   (POSITIONS[2][0], (89.99902, 0.1, -89.99902)))[index - 1]
+        verify_profile(server, version, root / f"holders {index}", parents, seen,
+                       center=center, thickness=thickness, cases=(angles,), holders=holders,
                        pins=dict(PINS, AxisB=input_sha), saved_pins=dict(SAVED_PINS, AxisB=saved_sha))
     center, thickness, angles = DIMENSIONS[0][:3]
     split_branches = {branches for branches in product(PARENTS, repeat=3) if len(set(branches)) == 2}

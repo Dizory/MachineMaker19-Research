@@ -16,15 +16,17 @@ from verify_swiss_manual_b_mcp import FIXTURES
 from verify_swiss_pair_core import run_core
 
 
-def check_holder_stages(stages):
+def check_holder_stages(stages, positions=((1, 2, 3), (1, 2, 3)), loaded=None):
     model = "Assets.Scripts.Model"
-    holders = [
-        dict(Block=block, N=number, Type=f"{model}.MachineNodeType.ToolHolderNode",
-             ParentMatches=True, ConnectionType="Fixed", X=1.0, Y=2.0, Z=3.0, Enabled=True)
-        for block, number in (("X1TurnBlockNode", 7), ("BTools1BlockNode", 11))
-    ]
+    slots = (("X1TurnBlockNode", 7), ("BTools1BlockNode", 11))
     expected = {}
     for stage in ("Before", "AfterMachine", "AfterLoad"):
+        points = loaded if loaded is not None and stage == "AfterLoad" else positions
+        holders = [
+            dict(Block=block, N=number, ToolNumber=-1, Type=f"{model}.MachineNodeType.ToolHolderNode",
+                 ParentMatches=True, ConnectionType="Fixed", X=float(x), Y=float(y), Z=float(z), Enabled=True)
+            for (block, number), (x, y, z) in zip(slots, points, strict=True)
+        ]
         blocks = [
             dict(Block=block, Type=f"{model}.MachineNodeType.ToolsBlockNode",
                  Enabled=stage != "AfterLoad" and count > 0,
