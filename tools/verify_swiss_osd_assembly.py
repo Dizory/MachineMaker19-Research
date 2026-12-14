@@ -1,0 +1,153 @@
+"""Verify a Swiss OSD assembly over MCP stdio and retain its receipt."""
+
+import argparse
+from hashlib import sha256
+import json
+from pathlib import Path
+import struct
+
+from osd_exchange_fixture import fixture as exchange_fixture
+from verify_layout import compare
+from verify_milling_worker import split_pose
+from verify_step_import_mcp import stdio_session
+from verify_swiss_draft_mcp import HOLDER_READBACK, check_xml
+from verify_swiss_manual_b_mcp import check_matrix
+from verify_swiss_osd_draft import check_kinematic_chains
+from verify_swiss_osd_images import TOOL as IMAGES
+from verify_swiss_osd_package import ASSEMBLY_TO_X1, BRANCHES, PARENTS, call, fixture, require, setup
+
+
+ASSEMBLE = "assemble_swiss_osd_package"
+CONTROL_MANIFEST = "2307f7ff420a7622164a48dac3d5c30d8f9ff786e06e589b083f01e374c27932"
+TEMPLATE = "Type A (X2 - Y)"
+
+
+def digest(content):
+    return sha256(content).hexdigest()
+
+
+def check_fields(expected, actual, label):
+    compare(expected, {key: actual[key] for key in expected}, label)
+
+
+def artifact_directory(result, scratch):
+    directory = Path(result["directory"])
+    require(directory != scratch and directory.is_relative_to(scratch) and directory.is_dir()
+            and directory.resolve(strict=True) == directory, f"Unexpected output directory {directory}")
+    return directory
+
+
+def read_artifact(path):
+    require(path.is_file() and path.resolve(strict=True) == path, f"Unexpected artifact path {path}")
+    return path.read_bytes()
+
+
+def verify(server, installation, scratch, empty_x1=False):
+    scratch.mkdir()
+    rotating = bytearray(exchange_fixture())
+    _, _, offset = split_pose(rotating)
+    require(offset is not None, "Missing source Matrix")
+    # Apply (7.5, 2.75, -9.5) mm to the stored translation column.
+    struct.pack_into("<3d", rotating, offset + 12 * 8, 27.5, -27.25, 40.5)
+    sources = {}
+    fixed = fixture()[:299] if empty_x1 else fixture()
+    for branch, content in zip(BRANCHES, (fixed, bytes(rotating)), strict=True):
+        source = scratch / f"{branch}.osd"
+        source.write_bytes(content)
+        sources[source] = content
+    items = [dict(path=str(path), sourceSha256=digest(content)) for path, content in sources.items()]
+    if empty_x1:
+        items[0]["allowEmptyAxis"] = True
+    setup_value = setup(45.25, 12.5, center=[12.5, -25.25, 37.75])
+    with stdio_session(server, installation, scratch, scratch) as send:
+        package = call(send, "create_osd_package", units="mm", items=items)
+        manifest = Path(package["manifestPath"]).resolve(strict=True)
+        require(manifest.is_relative_to(scratch), "Manifest outside scratch")
+        raw_manifest = manifest.read_bytes()
+        pin = digest(raw_manifest)
+        compare(pin, package["manifestSha256"])
+        require(pin != CONTROL_MANIFEST, "Expected a new manifest")
+        document = json.loads(raw_manifest)
+        check_fields(dict(schema="mm.assembly/1", units="mm", diagnostics=[]), document, "manifest")
+        nodes = [node for node in document["nodes"] if node["model"] is not None]
+        compare(["/Items/0", "/Items/1"], [node["id"] for node in nodes])
+        compare(["part-0001.osd", "part-0002.osd"], [node["model"] for node in nodes])
+        models = {}
+        for node, model, content in zip(nodes, document["models"], sources.values(), strict=True):
+            check_fields(dict(path=node["model"], sha256=digest(content)), model, "manifest model")
+            path = manifest.parent / node["model"]
+            require(read_artifact(path) == content, f"Wrong source OSD bytes in {path}")
+            models[path] = content
+        bindings = [dict(nodeId=node["id"], branch=branch)
+                    for node, branch in zip(nodes, BRANCHES, strict=True)]
+        request = dict(path=str(manifest), manifestSha256=pin, setup=setup_value, bindings=bindings[::-1],
+                       assemblyToX1=dict(frame="X1", units="mm", matrixRowMajor=ASSEMBLY_TO_X1))
+        reference = call(send, IMAGES, **request)
+        refused = send("tools/call", dict(name="create_swiss_osd_draft", arguments=request))
+        require(refused.get("isError") and "SWISS_DRAFT_PROFILE" in refused["content"][0]["text"],
+                "The direct native tool accepted an unpinned package")
+        result = call(send, ASSEMBLE, **request)
+
+    reference_dir = artifact_directory(reference, scratch)
+    directory = artifact_directory(result, scratch)
+    require(not list(scratch.glob("MachineMakerDraft-*")), "Unexpected retained control workspace")
+    require(not directory.is_relative_to(reference_dir) and not reference_dir.is_relative_to(directory)
+            and not manifest.is_relative_to(directory), "Assembly directory overlaps an input or reference")
+    check_fields(dict(schema="mm.swiss-osd-images/1", template=TEMPLATE, manifestSha256=pin),
+                 reference, "reference")
+    check_fields(dict(schema="mm.swiss-osd-assembly/1", template=TEMPLATE, manifestSha256=pin,
+                      temporary=True, machineCoreVerified=False, camVerified=False,
+                      motionChecked=False, chChecked=False, editorVerified=False), result, "assembly")
+
+    xml = Path(result["xmlPath"])
+    require(xml.parent == directory and xml.suffix == ".xml" and xml.stem == result["id"],
+            f"Unexpected assembly XML path {xml}")
+    xml_bytes = read_artifact(xml)
+    version = result["editorVersion"]
+    require(version in ("19.0.0.5", "20.0.1.7"), f"Unexpected editor version {version}")
+    skeleton = result["skeleton"]
+    check_fields(dict(machineCoreVerified=True, manifestSha256=CONTROL_MANIFEST,
+                      xmlSha256=digest(xml_bytes), holderReadback=HOLDER_READBACK), skeleton, "skeleton")
+    check_xml(xml, setup_value, version, result["guid"], set())
+    check_kinematic_chains(xml_bytes, skeleton["kinematicChains"])
+
+    files = {xml.name: xml_bytes}
+    for row, expected, node, source, branch, parent in zip(
+        result["images"], reference["images"], nodes, models.values(), BRANCHES, PARENTS, strict=True
+    ):
+        model = f"{parent}.osd"
+        relative = f"Images/{model}"
+        baseline = read_artifact(reference_dir / model)
+        saved = files[relative] = read_artifact(directory / relative)
+        require(saved == baseline, f"{relative}: differs from independently written image")
+        status = "METADATA_ONLY" if empty_x1 and branch == "fixed" else "ok"
+        check_fields(dict(nodeId=node["id"], branch=branch, parentId=parent, model=model,
+                          sourceModel=node["model"], sourceOsdSha256=digest(source),
+                          sha256=digest(saved), status=status), expected, model)
+        compare(dict(expected, model=relative), row, relative)
+        source_body, _, source_offset = split_pose(source)
+        body, pose, saved_offset = split_pose(saved)
+        require(source_offset is not None and saved_offset == source_offset and body == source_body,
+                f"{relative}: changed bytes outside Matrix")
+        check_matrix(pose, row["localMatrixRowMajor"], f"{relative} stored pose")
+
+    compare(dict(schema="mm.swiss-files/1", files=[
+        dict(path=name, size=len(files[name]), sha256=digest(files[name])) for name in sorted(files)
+    ]), result["inventory"])
+    for path, content in {**sources, **models, manifest: raw_manifest}.items():
+        require(path.read_bytes() == content, f"Changed input {path}")
+    return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("server", type=Path, help="Path to MachineMakerMcp.dll")
+    parser.add_argument("installation", type=Path, help="Path to the MachineMaker installation")
+    parser.add_argument("scratch", type=Path, help="New directory for package, assembly, and receipt")
+    parser.add_argument("--empty-x1", action="store_true", help="Keep a metadata-only OSD on AxisX1")
+    args = parser.parse_args()
+    scratch = args.scratch.resolve()
+    result = verify(args.server.resolve(strict=True), args.installation.resolve(strict=True), scratch, args.empty_x1)
+    receipt = scratch / "swiss-osd-assembly.json"
+    receipt.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    print(receipt)
