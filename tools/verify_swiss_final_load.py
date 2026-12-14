@@ -26,8 +26,8 @@ def image_path(role):
     return "Images/Base.osd" if role == "Base" else f"Images/Axis{role}.osd"
 
 
-def snapshot(result, root, pins=PINS):
-    require(result["manifestSha256"] == MANIFEST, "Unexpected input manifest")
+def snapshot(result, root, pins=PINS, *, manifest=MANIFEST):
+    require(result["manifestSha256"] == manifest, "Unexpected input manifest")
     folder = Path(result["directory"])
     require(folder.resolve(strict=True) == folder and folder.is_relative_to(root), "Unexpected output path")
     name = result["id"] + ".xml"
@@ -44,7 +44,7 @@ def snapshot(result, root, pins=PINS):
         data = read_artifact(folder / rel)
         require(len(data) == entry["size"] and digest(data) == files[rel], f"Changed file {rel}")
         encoded[rel] = b64encode(data).decode("ascii")
-    return dict(id=result["id"], guid=result["guid"], manifestSha256=MANIFEST,
+    return dict(id=result["id"], guid=result["guid"], manifestSha256=manifest,
                 xmlSha256=files[name], xml=encoded[name],
                 images={key: encoded[image_path(key)] for key in pins})
 

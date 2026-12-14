@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
+from osd_exchange_fixture import POINTS
 from verify_layout import compare
 from verify_step_import_mcp import stdio_session
 from verify_swiss_final_load import MANIFEST, image_path, snapshot
@@ -84,6 +85,13 @@ def check_snap_preview(actual, placement, count, label):
             check(geometry[field], value, f"{name}.geometry.{field}")
 
 
+def check_bounds(bounds, matrix, label):
+    axes = list(zip(*(transform_point(matrix, p) for p in POINTS), strict=True))
+    lower, upper = bounds
+    check_vector(lower, list(map(min, axes)), label + " min")
+    check_vector(upper, list(map(max, axes)), label + " max")
+
+
 def verify(server, receipt, head=False):
     assembly = json.loads(read_artifact(receipt))
     reference = json.loads((FIXTURES / "type-a-final-home.json").read_text(encoding="utf-8"))
@@ -130,6 +138,8 @@ def verify(server, receipt, head=False):
                 compare(audit, result, "unchanged audit")
                 first = pose.pop("fixedToX1")
                 second = pose.pop("rotatingToX1")
+                check_bounds(pose.pop("fixedBoundsMm"), first, "fixed")
+                check_bounds(pose.pop("rotatingBoundsMm"), second, "rotating")
                 snaps = {branch: pose.pop(f"{branch}Snaps") for branch in BRANCHES}
                 check_number(pose.pop("effectiveDeg"), angle - 12.5, "effective angle")
                 compare(dict(frame="X1", units="mm", initialDeg=45.25, designDeg=12.5,
@@ -175,6 +185,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
     parser.add_argument("receipt", type=Path, help="swiss-osd-assembly.json from --node-images all --spindles --check-axes")
-    parser.add_argument("--head", action="store_true", help="Compare swissHeadDeg poses and Snaps after 0.2.0")
+    parser.add_argument("--head", action="store_true", help="Compare swissHeadDeg poses, bounds and Snaps after 0.2.0")
     args = parser.parse_args()
     print(json.dumps(verify(args.server.resolve(strict=True), args.receipt.resolve(strict=True), args.head), indent=2))
