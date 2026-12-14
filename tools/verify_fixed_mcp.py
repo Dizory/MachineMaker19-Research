@@ -94,6 +94,22 @@ def verify(server, installation):
                     expected[11] -= 400
                 if row["nodeId"] != node["id"] or row["matrixRowMajor"] != expected:
                     raise ValueError("Wrong pose or occurrence")
+        # Research #1 comment 7694163594. Removing direct Z must leave both child poses unchanged.
+        sparse = deepcopy(doc)
+        sparse["nodes"][-1]["model"] = None
+        sparse["models"] = [m for m in sparse["models"] if m["path"] == SHARED]
+        prepare(sparse, {SHARED: slide})
+        two = dict(same, bindings=[b for b in same["bindings"] if b["nodeId"] in ids])
+        absolute = dict(base, placements=[p for p in base["placements"] if p["nodeId"] in ids])
+        reduced = call(dict(layout=two, basePoses=absolute, fixedNodeIds=ids))
+        if reduced["poses"]["placements"] != localized["poses"]["placements"][:2]:
+            raise ValueError("Removing direct Z changed a child pose")
+        for result in (localized, reduced):
+            for entry in result["poses"]["placements"]:
+                restored = entry["matrixRowMajor"].copy()
+                restored[11] += 400
+                if restored != world[entry["nodeId"]]:
+                    raise ValueError("Incorrect Base pose after localization")
         same = deepcopy(layout)
         for binding in same["bindings"]:
             binding["target"] = "X"
@@ -117,6 +133,7 @@ def verify(server, installation):
             request = dict(layout=tree, poses=local, fixedNodeIds=fixed)
             if count == 65:
                 call(request, "IMAGE_COUNT")
+                call(dict(request, fixedNodeIds=fixed[1:]), "IMAGE_COUNT")
                 call(dict(layout=tree, basePoses=dict(local, frame="Base"), fixedNodeIds=fixed), "IMAGE_COUNT")
                 continue
             rows = check(request, [])
@@ -132,6 +149,20 @@ def verify(server, installation):
                 raise ValueError("Padded fixture size")
             prepare(many, {SHARED: data})
             check(request, ["EMPTY_MESH"] + ([] if has_matrix else ["IMAGE_BYTES"]), [meta] * 64)
+        # 63 identical copies with Matrix plus one direct image without it.
+        mixed = deepcopy(many)
+        mixed["nodes"][-1]["model"] = DIRECT
+        mixed["models"].append(dict(path=DIRECT, ch="not_requested"))
+        common = HEADER + MATRIX + bytes([5, 0]) * ((2 * MIB - len(HEADER) - len(MATRIX)) // 2)
+        for delta in (-1, 0, 1):
+            size = 2 * MIB - 129 + delta
+            last = HEADER if size % 2 else HEADER + bytes([6]) + bytes(64)
+            last += bytes([5, 0]) * ((size - len(last)) // 2)
+            if 63 * len(common) + len(last) + 129 != 128 * MIB + delta:
+                raise ValueError("Wrong boundary sample")
+            prepare(mixed, {SHARED: common, DIRECT: last})
+            check(dict(request, fixedNodeIds=fixed[:-1]),
+                  ["EMPTY_MESH"] + (["IMAGE_BYTES"] if delta > 0 else []), [meta] * 64)
         prepare(many, {SHARED: slide})
         check(request, [])
         print("Fixed preflight: 36 routes, 3 axes, empty scope, hashes, 64/65 and byte boundaries passed")
