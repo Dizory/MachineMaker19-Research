@@ -14,6 +14,7 @@
 - Без группировки ответ изображений и сборки Swiss сохраняет схему `/1`. При `groupByBranch=true` разберите `mm.swiss-osd-images/2` или `mm.swiss-osd-assembly/2` и массив `images[].sources` каждой группы.
 - В `audit_machine_files` у ссылок появились `schemaPath` и `schemaIndex`, в том числе со значением `null`. При суммарной длине частей путей свыше 65 536 единиц UTF-16 аудит возвращает `MACHINE_SCHEMA_PATH_LIMIT` даже без `expectedImages`. Учитываются повторы общих предков. [Проверка ограничения](https://github.com/Dizory/MachineMakerMcp/blob/0d5bac7ccd3884052ed765d6bcf9a4fd06fb665a/tests/MachineMakerMcp.Tests/MachineImagePinTests.cs#L124-L133).
 - Для углов и координат Swiss проверяется потеря точности при чтении JSON. При наличии `xmlPrecisionErrors` в предпросмотре исправьте исходные параметры до записи XML.
+- После контрольной упаковки в [b1ee104](contracts/swiss/MM-08.md#проектный-угол-раздельной-головки) исправлено чтение неоднозначных углов B из XML. При конфликте имён и ID расчёт позы останавливается с `SWISS_CONTACT_LAYOUT`. Это изменение прошло отдельный прогон из 304 тестов.
 
 ## Что проверено
 
