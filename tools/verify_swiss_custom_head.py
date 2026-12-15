@@ -13,7 +13,29 @@ from verify_swiss_manual_b_mcp import check_matrix, check_number
 from verify_swiss_osd_assembly import ASSEMBLY_FLAGS, artifact_directory, check_fields, digest, read_artifact
 from verify_swiss_osd_package import call, require
 from verify_swiss_split_clearance import PINS
-from verify_swiss_split_machine import split_assembly_request, split_head_request, with_linear_limits
+from verify_swiss_split_machine import check_audit_axes, split_assembly_request, split_head_request, with_linear_limits
+
+
+def expected_pins(request, images):
+    """Derive schema locations from the requested tree, never the writer's readback."""
+    ref = images["headReference"]
+    compare(request["setup"], ref["setup"], "preview setup")
+    hashes = {"AxisB": ref["axisBSha256"], "AxisX1": ref["axisX1Sha256"]}
+    for item in request["spindleImages"] + request["nodeImages"]:
+        role = item.get("axis") or item["role"]
+        node = "Schema" if role == "Base" else "Axis" + role
+        require(node not in hashes, f"Repeated input {node}")
+        hashes[node] = item["sourceSha256"]
+    compare(10, len(hashes), "input nodes")
+    paths = {"Schema": ["Schema"]}
+    # The fixture specifies parents before children, independently of OSD order.
+    for row in request["expectedAxes"]:
+        parent = row["parentRole"]
+        node = "Axis" + row["role"]
+        paths[node] = paths["Schema" if parent == "Base" else "Axis" + parent] + [node]
+    compare(sorted(paths), sorted(hashes), "input roles")
+    return {node: dict(parentId=node, sha256=value, schemaIndex=0, schemaPath=paths[node])
+            for node, value in hashes.items()}
 
 
 def check_holder_origins(pose, angle):
@@ -91,7 +113,7 @@ def synthetic_xml(setup, axes):
     return ET.tostring(root, encoding="utf-8")
 
 
-def verify(server, root):
+def prepare_custom_head(server, root):
     tmp, temp = root / "TMP", root / "TEMP"
     tmp.mkdir()
     temp.mkdir()
@@ -151,15 +173,22 @@ def verify(server, root):
             compare(dict(setup=head["setup"], axisX1Sha256=PINS["AxisX1.osd"], axisBSha256=PINS["AxisB.osd"]),
                     images["headReference"], "preview reference")
 
+        return result["assemblyArguments"], images
+
+
+def verify(server, root):
+    expected, images = prepare_custom_head(server, root)
+    tmp, temp = root / "TMP", root / "TEMP"
+    output = artifact_directory(images, tmp)
+    extras = expected["spindleImages"] + expected["nodeImages"]
+    with patch.dict(os.environ, TMP=str(tmp), TMPDIR=str(tmp), TEMP=str(temp)):
         # Audit a fresh XML and the preview's two local OSDs with no session state.
         with stdio_session(server, root / "absent") as send:
-            pins = {Path(name).stem: value for name, value in PINS.items()}
+            pins = expected_pins(expected, images)
             for item in extras:
                 src = Path(item["path"])
                 with (output / src.name).open("xb") as stream:
                     stream.write(read_artifact(src))
-                pins["Schema" if src.stem == "Base" else "Axis" + src.stem] = item["sourceSha256"]
-            compare(10, len(pins), "ten independent body pins")
             axes = expected["expectedAxes"]
 
             def arguments(filename, setup):
@@ -167,14 +196,13 @@ def verify(server, root):
                 with xml.open("xb") as stream:
                     stream.write(synthetic_xml(setup, axes))
                 return dict(path=str(xml), sourceSha256=digest(read_artifact(xml)), requiredBodies=list(pins),
-                            swissHeadAnglesDeg=[0, 30, 90], expectedAxes=axes, expectedImages=[
-                                dict(parentId=name, sha256=value) for name, value in pins.items()])
+                            swissHeadAnglesDeg=[0, 30, 90], expectedAxes=axes, expectedImages=list(pins.values()))
 
-            audit = check_saved_head(send, images, arguments("reference.xml", head["setup"]))
-            check_fields(dict(matches=True, comparedCount=9, comparedFields=27), audit["xmlAxisComparison"], "axes")
+            audit = check_saved_head(send, images, arguments("reference.xml", expected["setup"]))
+            check_audit_axes(audit, axes, angles=[0, 30, 90])
             compare(10, audit["imageComparison"]["matchedCount"], "all OSDs")
             require(audit["complete"] is False, "Synthetic fixture has no CH")
-            changed = arguments("changed.xml", dict(head["setup"], designDeg=12.5))
+            changed = arguments("changed.xml", dict(expected["setup"], designDeg=12.5))
             audit = call(send, "audit_machine_files", **changed, expectedSwissHead=images["headReference"])
             require(audit["imageComparison"]["matches"] is True, "OSDs changed")
             require(audit["xmlAxisComparison"]["matches"] is True, "limits or Home changed")

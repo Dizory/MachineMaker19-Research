@@ -225,7 +225,7 @@ def check_assembly(result, args, tmp, sources, reference):
     return directory, files
 
 
-def check_audit_axes(audit, axes):
+def check_audit_axes(audit, axes, *, angles=ANGLES):
     check_fields(dict(matches=True, expectedCount=9, comparedCount=9, comparedFields=27,
                       kinematicsChecked=False, unitsChecked=False, differences=[], unresolved=[]),
                  audit["xmlAxisComparison"], "XML axes")
@@ -233,7 +233,7 @@ def check_audit_axes(audit, axes):
     compare(sorted(AXES), sorted(row["axis"] for row in axes), "control axes")
     b = expected["B"]
     # xmlAxisComparison covers limits and Home, but not the design angle of B.
-    for angle, head in zip(ANGLES, audit["swissHeads"], strict=True):
+    for angle, head in zip(angles, audit["swissHeads"], strict=True):
         check_fields(dict(initialDeg=b["home"], designDeg=b["design"], angleDeg=angle,
                           effectiveDeg=angle - b["design"]), head, f"audited B at {angle}")
         compare(sorted(AXES), sorted(row["axis"] for row in head["xmlAxisParameters"]), "saved axes")
