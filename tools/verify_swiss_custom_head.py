@@ -9,10 +9,10 @@ from xml.etree import ElementTree as ET
 from swiss_holder_reference import expected_xml
 from verify_exchange import stdio_session
 from verify_layout import compare
-from verify_swiss_manual_b_mcp import check_matrix, check_number
+from verify_swiss_manual_b_mcp import check_matrix, check_number, multiply, rotate_about_center
 from verify_swiss_osd_assembly import ASSEMBLY_FLAGS, artifact_directory, check_fields, digest, read_artifact
 from verify_swiss_osd_package import call, require
-from verify_swiss_split_clearance import PINS
+from verify_swiss_split_clearance import CENTER, PINS
 from verify_swiss_split_machine import check_audit_axes, split_assembly_request, split_head_request, with_linear_limits
 
 
@@ -48,6 +48,23 @@ def check_holder_origins(pose, angle):
         matrix = pose["holders"][key]
         for index, value in zip((3, 7, 11), origin, strict=True):
             check_number(matrix[index], value, f"{key}[{index}] in X1 at B={angle}")
+
+
+def check_design_offset(neutral, poses):
+    """Keep both OSD files fixed. Change only the XML design angle from 0 to 12.5."""
+    for angle, pose in zip((0, 12.5, 30, 90), poses, strict=True):
+        effective = angle - 12.5
+        check_fields(dict(frame="X1", units="mm", initialDeg=30, designDeg=12.5, angleDeg=angle),
+                     pose, f"B={angle}")
+        check_number(pose["effectiveDeg"], effective, f"effective angle at B={angle}")
+        check_matrix(pose["fixedToX1"], neutral["fixedToX1"], "fixed mesh")
+        check_matrix(pose["holders"]["lathe7"], neutral["holders"]["lathe7"], "fixed holder")
+        # Rotate the X1 frame measured at zero exactly once, including its orientation.
+        rotation = rotate_about_center(effective, CENTER)
+        check_matrix(pose["rotatingToX1"], multiply(rotation, neutral["rotatingToX1"]), "moving mesh")
+        check_matrix(pose["holders"]["axial11"], multiply(rotation, neutral["holders"]["axial11"]),
+                     f"moving holder at B={angle}")
+        check_number(pose["surfaceSeparation"]["gapMm"], 0.5, "gap with changed design")
 
 
 def check_saved_head(send, images, head_audit_arguments):
@@ -203,10 +220,12 @@ def verify(server, root):
             compare(10, audit["imageComparison"]["matchedCount"], "all OSDs")
             require(audit["complete"] is False, "Synthetic fixture has no CH")
             changed = arguments("changed.xml", dict(expected["setup"], designDeg=12.5))
+            changed["swissHeadAnglesDeg"] = [0, 12.5, 30, 90]
             audit = call(send, "audit_machine_files", **changed, expectedSwissHead=images["headReference"])
             require(audit["imageComparison"]["matches"] is True, "OSDs changed")
             require(audit["xmlAxisComparison"]["matches"] is True, "limits or Home changed")
             compare(dict(matches=False, differences=["designDeg"]), audit["headComparison"], "changed B")
+            check_design_offset(images["swissHeads"][0], audit["swissHeads"])
 
 
 if __name__ == "__main__":
