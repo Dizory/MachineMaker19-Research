@@ -95,6 +95,8 @@
 
 ## MM-10 · Сменное оборудование
 
+В ветку интеграции вошёл [PR №11](https://github.com/Dizory/MachineMakerMcp/pull/11). Для SINO выбирайте путь крепления из `branches[].outputPaths` и передавайте его в `preview_milling_equipment`. [Проверка поз](contracts/equipment/README.md#проверка-ответов-mcp) охватывает смещённый стол, планшайбу при +37° и снятие модуля. В Base0 угол A не передаётся.
+
 По [предложению Андрея](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7710101899) [берём чтение ветви и привязок](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7710151932) на примере SINO SVB1160 с CNC320R. Андрей взял независимую проверку XML и сравнение точек в CAM 20. Сценарий снятия модуля и выбора между одноимёнными выходами предложен Доту. Ждём его подтверждения.
 
 В [MachineMakerMcp f35de02](https://github.com/Dizory/MachineMakerMcp/commit/f35de02b46dd7dc39f86c58a541f90d57059cc62) появился `inspect_milling_equipment`. [Оба пути и выбор ветви](contracts/equipment/README.md) на 19.11.0 и 20.4.1 совпали с [данными Андрея](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7710264058). На синтетическом примере проверены другие имена, порядок ветвей и матрицы. Разобраны только декларации XML. Применение смещения основания в MachineCore и движение в CAM требуют отдельных проверок.
@@ -120,6 +122,8 @@
 [Андрей подтвердил пересчёт](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7693187531). В проверку добавлены обмен целей X и Z и обратная сверка 96 элементов в Base. Для пустых осей отдельно закреплено поведение при разрешении только Z и дубликате Matrix у X и Y.
 
 ## MM-09 · [Несколько деталей на одной оси](contracts/layout/README.md#несколько-деталей-на-одной-оси)
+
+После включения [PR №4](https://github.com/Dizory/MachineMakerMcp/pull/4) в [ветку интеграции](https://github.com/Dizory/MachineMakerMcp/commit/1ab92fd294d8b663f729b9cd975779eefccf867f) у `create_milling_draft_from_assembly` появился необязательный параметр `collisionPairs`. [Проверка схемы вызова](tools/verify_assembly_draft_mcp.py) учитывает его и сохраняет четыре обязательных параметра. На синтетических описаниях проверили, что добавление обязательной пары, пропуск параметра или появление `context` отклоняются. Сценарий не добавляет исключения самостоятельно. Черновики в этой проверке не создавали.
 
 В [MachineMakerMcp 7ff369d](https://github.com/Dizory/MachineMakerMcp/commit/7ff369d11b8bdfaf43154c0986c2ae192a1163c2) инструмент [create_step_facet_package](contracts/layout/README.md#комплект-треугольной-сборки-для-станка) связывает пути STEP с узлами `mm.assembly/1`. На 19.11.0 и 20.4.1 через stdio получили черновик с двумя прямыми привязками и одним Fixed под Z. Совпали все 108 координат в Base. Андрей [сверил исходные треугольники](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7707286699) и [смещённое начало](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7707382399) независимо от MCP.
 
