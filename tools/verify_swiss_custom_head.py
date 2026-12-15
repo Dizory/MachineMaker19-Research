@@ -4,10 +4,12 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from xml.etree import ElementTree as ET
 
+from swiss_holder_reference import expected_xml
 from verify_exchange import stdio_session
 from verify_layout import compare
-from verify_swiss_manual_b_mcp import check_number
+from verify_swiss_manual_b_mcp import check_matrix, check_number
 from verify_swiss_osd_assembly import ASSEMBLY_FLAGS, artifact_directory, check_fields, digest, read_artifact
 from verify_swiss_osd_package import call, require
 from verify_swiss_split_clearance import PINS
@@ -24,6 +26,69 @@ def check_holder_origins(pose, angle):
         matrix = pose["holders"][key]
         for index, value in zip((3, 7, 11), origin, strict=True):
             check_number(matrix[index], value, f"{key}[{index}] in X1 at B={angle}")
+
+
+def check_saved_head(send, images, head_audit_arguments):
+    """Use the original preview, independently of the final assembly inventory."""
+    audit = call(send, "audit_machine_files", **head_audit_arguments, expectedSwissHead=images["headReference"])
+    compare(dict(matches=True, differences=[]), audit["headComparison"], "saved head")
+    require(audit["imageComparison"]["matches"] is True, "assembly inventory mismatch")
+    for before, after in zip(images["swissHeads"], audit["swissHeads"], strict=True):
+        for field in ("angleDeg", "effectiveDeg"):
+            check_number(after[field], before[field], field)
+        for field in ("fixedToX1", "rotatingToX1"):
+            check_matrix(after[field], before[field], field)
+        for key in ("lathe7", "axial11"):
+            check_matrix(after["holders"][key], before["holders"][key], key)
+        for field in ("fixedBoundsMm", "rotatingBoundsMm", "surfaceSeparation"):
+            compare(before[field], after[field], field)
+    return audit
+
+
+def synthetic_xml(setup, axes):
+    """Minimal audit input, not a MachineMaker export or an installable machine."""
+    def fields(node, **values):
+        for key, value in values.items():
+            ET.SubElement(node, key, DefaultValue=str(value))
+
+    root = ET.Element("SCCollection")
+    machine = ET.SubElement(root, "SCType", Type="SwissLathe2ChannelTemplate", Enabled="True")
+    dims = ET.SubElement(machine, "MachineDimensions")
+    x, y, z = setup["centerInX1Mm"]
+    fields(ET.SubElement(dims, "BAxis"), Enabled=True, CenterX=x, CenterY=y, CenterZ=z)
+    holders = setup["holderPositionsMm"]
+    lathe, axial = expected_xml(holders["lathe7"], holders["axial11"])
+    for block, number, (x, y, z) in (("LatheTools", 7, lathe), ("AxialTools", 11, axial)):
+        group = ET.SubElement(dims, block)
+        fields(group, OffsetX=0, OffsetY=0, OffsetZ=0, Step=0)
+        if number == 11:
+            fields(group, StepY=0, Thickness=setup["thicknessMm"])
+        fields(ET.SubElement(group, "Tool1"), N=number, Enabled=True, X=x, Y=y, Z=z)
+        for index in range(2, 10):
+            fields(ET.SubElement(group, f"Tool{index}"), Enabled=False)
+    state = ET.SubElement(machine, "MachineStateParameters")
+    for row in axes:
+        if row["axis"] != "B":
+            fields(ET.SubElement(state, "Axis" + row["axis"] + "Pos"), Min=row["min"], Max=row["max"],
+                   InitialValue=row["home"])
+    joint = ET.SubElement(state, "AxisBPos")
+    fields(joint, AxisControl="Manual", Min=0, Max=90, InitialValue=setup["initialDeg"],
+           DesignTimeValue=setup["designDeg"])
+    schema = ET.SubElement(machine, "Schema")
+    ET.SubElement(schema, "SCType", ID="MechanismType", DefaultValue="SwissType2FBMachine")
+    fields(schema, ImageFile="Base.osd")
+    nodes = {"Schema": schema}
+    for axis, parent in (("Y1", "Schema"), ("Y2", "Schema"), ("X2", "Schema"), ("Z1", "Schema"),
+                         ("Z2", "X2"), ("C1", "Z1"), ("C2", "Z2")):
+        nodes[axis] = ET.SubElement(nodes[parent], "Axis" + axis)
+        fields(nodes[axis], ImageFile=axis + ".osd")
+    fixed = ET.SubElement(nodes["Y1"], "AxisX1")
+    fields(fixed, ImageFile="AxisX1.osd")
+    ET.SubElement(ET.SubElement(ET.SubElement(fixed, "ODTools"), "ODTurnToolsBlock"), "ODTurnTools")
+    moving = ET.SubElement(fixed, "AxisB")
+    fields(moving, ImageFile="AxisB.osd")
+    ET.SubElement(ET.SubElement(ET.SubElement(moving, "AxialBlock"), "AxialBlockNode"), "MainAxialTools")
+    return ET.tostring(root, encoding="utf-8")
 
 
 def verify(server, root):
@@ -83,6 +148,37 @@ def verify(server, root):
                 compare("separated", gap["status"], "separation")
                 check_number(gap["gapMm"], 0.5, "gap")
             compare(head["manifestSha256"], digest(read_artifact(manifest)), "unchanged manifest")
+            compare(dict(setup=head["setup"], axisX1Sha256=PINS["AxisX1.osd"], axisBSha256=PINS["AxisB.osd"]),
+                    images["headReference"], "preview reference")
+
+        # Audit a fresh XML and the preview's two local OSDs with no session state.
+        with stdio_session(server, root / "absent") as send:
+            pins = {Path(name).stem: value for name, value in PINS.items()}
+            for item in extras:
+                src = Path(item["path"])
+                with (output / src.name).open("xb") as stream:
+                    stream.write(read_artifact(src))
+                pins["Schema" if src.stem == "Base" else "Axis" + src.stem] = item["sourceSha256"]
+            compare(10, len(pins), "ten independent body pins")
+            axes = expected["expectedAxes"]
+
+            def arguments(filename, setup):
+                xml = output / filename
+                with xml.open("xb") as stream:
+                    stream.write(synthetic_xml(setup, axes))
+                return dict(path=str(xml), sourceSha256=digest(read_artifact(xml)), requiredBodies=list(pins),
+                            swissHeadAnglesDeg=[0, 30, 90], expectedAxes=axes, expectedImages=[
+                                dict(parentId=name, sha256=value) for name, value in pins.items()])
+
+            audit = check_saved_head(send, images, arguments("reference.xml", head["setup"]))
+            check_fields(dict(matches=True, comparedCount=9, comparedFields=27), audit["xmlAxisComparison"], "axes")
+            compare(10, audit["imageComparison"]["matchedCount"], "all OSDs")
+            require(audit["complete"] is False, "Synthetic fixture has no CH")
+            changed = arguments("changed.xml", dict(head["setup"], designDeg=12.5))
+            audit = call(send, "audit_machine_files", **changed, expectedSwissHead=images["headReference"])
+            require(audit["imageComparison"]["matches"] is True, "OSDs changed")
+            require(audit["xmlAxisComparison"]["matches"] is True, "limits or Home changed")
+            compare(dict(matches=False, differences=["designDeg"]), audit["headComparison"], "changed B")
 
 
 if __name__ == "__main__":
@@ -91,4 +187,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with TemporaryDirectory(prefix="mm-custom-head-") as directory:
         verify(args.server.resolve(strict=True), Path(directory).resolve())
-    print("Custom head passed with reversed OSD order, eight template images, three static poses and X1 holder origins")
+    print("Custom head passed: reversed OSDs, eight template images, three poses, synthetic XML and changed B detected")
