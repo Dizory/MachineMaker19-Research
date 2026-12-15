@@ -3,7 +3,7 @@
 import unittest
 
 from swiss_split_ch_pair import pair_arguments
-from verify_swiss_split_ch import checked_pair_arguments
+from verify_swiss_split_ch import ASSEMBLY_FLAGS, checked_pair_arguments
 
 
 PAIR_FIELD = "controlChPairArguments"
@@ -13,9 +13,14 @@ OTHER_SHA = "f" * 64
 
 def receipts():
     path = r"C:\synthetic\machine.xml"
-    result = dict(xmlPath=path, skeleton=dict(xmlSha256=XML_SHA), generatedCh=[],
+    result = dict(ASSEMBLY_FLAGS, xmlPath=path, skeleton=dict(xmlSha256=XML_SHA), generatedCh=[],
+                  axisComparison=dict(matches=True, actualCount=9, expectedCount=9, missingFromSpec=[],
+                                      missingFromSkeleton=[], differences=[]),
                   headAuditArguments=dict(path=path, sourceSha256=XML_SHA))
-    audit = dict(schema="mm.machine-files/1", complete=True, sourceSha256=XML_SHA, links=[])
+    audit = dict(schema="mm.machine-files/1", complete=True, sourceSha256=XML_SHA, links=[],
+                 xmlAxisComparison=dict(matches=True, expectedCount=9, comparedCount=9, comparedFields=27,
+                                        kinematicsChecked=False, unitsChecked=False, differences=[], unresolved=[]),
+                 swissHeads=[dict(xmlAxisParameters=[dict(axis="Y2")])])
     for node, osd_hash, ch_hash in (("AxisX1", "b", "c"), ("AxisY2", "d", "e")):
         osd_sha, ch_sha = osd_hash * 64, ch_hash * 64
         result["generatedCh"].append(dict(model=f"Images/{node}.ch", sourceOsdSha256=osd_sha,
@@ -30,6 +35,23 @@ def receipts():
 
 
 class SwissPairHandoffTest(unittest.TestCase):
+    def test_complete_files_do_not_override_axis_mismatches(self):
+        for legacy in (False, True):
+            for change in (
+                lambda r, a: r["axisComparison"].update(matches=False),
+                lambda r, a: a["xmlAxisComparison"].update(matches=False),
+                lambda r, a: a["xmlAxisComparison"].update(comparedCount=8),
+                lambda r, a: a["xmlAxisComparison"].update(unresolved=["Y2"]),
+                lambda r, a: a["swissHeads"][0]["xmlAxisParameters"][0].update(explicitlyDisabled=True),
+                lambda r, a: a.pop("xmlAxisComparison"),
+            ):
+                result, audit = receipts()
+                if legacy:
+                    del result[PAIR_FIELD]
+                change(result, audit)
+                with self.subTest(legacy=legacy, change=change), self.assertRaises(ValueError):
+                    checked_pair_arguments(result, audit, allow_legacy=legacy)
+
     def test_returns_original_request(self):
         result, audit = receipts()
         audit["links"].reverse()

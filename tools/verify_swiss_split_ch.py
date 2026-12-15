@@ -65,8 +65,11 @@ def checked_pair_arguments(result, audit, *, allow_legacy=False):
     expected = pair_arguments(result)
     try:
         checked_audit_arguments(result)
+        # A complete set of files can still describe different axis limits or disabled joints.
+        check_axis_comparison(result, True, "assembly", count=9)
         check_fields(dict(schema="mm.machine-files/1", complete=True, sourceSha256=expected["sourceSha256"]),
                      audit, "audited assembly")
+        check_audit_axes(audit)
         for body in (expected["firstBody"], expected["secondBody"]):
             checked_link(audit, body["nodeId"], body["osdSha256"], body["chSha256"])
         if allow_legacy and "controlChPairArguments" not in result:
@@ -151,7 +154,6 @@ def check_package(root, result, audit):
 def verify(root, result, audit, pair):
     check_fields(dict(schema="mm.swiss-osd-assembly/1", template=TEMPLATE, units="mm",
                       toolChangeMm=TOOL_CHANGE, diagnostics=[]), result, "assembly")
-    check_axis_comparison(result, True, "assembly", count=9)
     check_fields(dict(schema="mm.machine-files/1", complete=True, linkCount=10,
                       branchActivityChecked=False, shapeMatchChecked=False,
                       motionChecked=False, collisionsChecked=False), audit, "audit")
@@ -168,7 +170,6 @@ def verify(root, result, audit, pair):
     chains = result["skeleton"]["kinematicChains"]
     check_kinematic_chains(data, chains, include_y2=True)
     check_relative_travel(chains)
-    check_audit_axes(audit)
     check_comparison(audit, [], "image pins")
     check_pair(result, pair)
 
