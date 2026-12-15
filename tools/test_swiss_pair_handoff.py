@@ -72,6 +72,27 @@ class SwissPairHandoffTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     checked_pair_arguments(result, audit, allow_legacy=True)
 
+    def test_explicit_unavailability_precedes_pair_validation(self):
+        for value, reason in (
+            ("axis_mismatch", "axis_mismatch"),
+            ("axis_comparison_missing", "axis_comparison_missing"),
+            ("image_set_mismatch", "image_set_mismatch"),
+            (None, "unknown reason"),
+            (["axis_mismatch"], "unknown reason"),
+            ("arbitrary server text", "unknown reason"),
+        ):
+            for legacy in (False, True):
+                for has_pair in (False, True):
+                    with self.subTest(value=value, legacy=legacy, has_pair=has_pair):
+                        result, audit = receipts()
+                        if not has_pair:
+                            del result[PAIR_FIELD]
+                            del result["generatedCh"]
+                        result["controlChPairUnavailable"] = value
+                        with self.assertRaises(ValueError) as raised:
+                            checked_pair_arguments(result, audit, allow_legacy=legacy)
+                        self.assertEqual(str(raised.exception), f"controlChPairUnavailable: {reason}")
+
     def test_rejects_modified_request(self):
         for field in ("rotation", "translation", "sourceSha256", "osdSha256", "chSha256"):
             with self.subTest(field=field):

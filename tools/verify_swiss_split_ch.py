@@ -62,6 +62,11 @@ def checked_audit_arguments(result):
 
 def checked_pair_arguments(result, audit, *, allow_legacy=False):
     """Only historical receipts may omit the server's handoff. Never repair a changed request."""
+    if isinstance(result, dict) and "controlChPairUnavailable" in result:
+        reason = result["controlChPairUnavailable"]
+        if reason in ("axis_mismatch", "axis_comparison_missing", "image_set_mismatch"):
+            raise ValueError(f"controlChPairUnavailable: {reason}")
+        raise ValueError("controlChPairUnavailable: unknown reason")
     expected = pair_arguments(result)
     try:
         checked_audit_arguments(result)
