@@ -66,7 +66,7 @@ def check_comparison(audit, differences, label, count=10):
 
 
 def expected_handoff(assembly):
-    """Use only the synthetic receipts whose directory, inventory and XML have already been checked."""
+    """Derive pins from a synthetic receipt. File and XML verification are separate checks."""
     paths = image_schema_paths(assembly["skeleton"]["kinematicChains"])
     hashes = {item["path"]: item["sha256"] for item in assembly["inventory"]["files"]}
     required, images = [], []

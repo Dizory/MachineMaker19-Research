@@ -27,6 +27,8 @@ from verify_swiss_split_machine import (
 TOOL_CHANGE = dict(x1=0, z1=-100, z2=0)
 # SHA-256 over sorted ASCII "basename sha256\n" records for the 20 acceptance images.
 IMAGE_SET = "5d953d4b668cbfeaa4cf3982bfd95efad829f357de8de8d3e3a45309fe1ffaa5"
+IMAGE_NAMES = sorted(Path(model).with_suffix(ext).name
+                     for model in OSD_REFERENCES.values() for ext in (".osd", ".ch"))
 
 
 def prepare_acceptance(send, tmp):
@@ -61,6 +63,38 @@ def checked_audit_arguments(result):
     return args
 
 
+def check_image_set(hashes):
+    records = "".join(f"{n} {hashes['Images/' + n]}\n" for n in IMAGE_NAMES)
+    compare(IMAGE_SET, digest(records.encode("ascii")), "acceptance image set")
+
+
+def check_audited_images(result, audit, axes):
+    """Bind all ten audited links to the control inventory before either pair pose is used."""
+    check_comparison(audit, [], "image pins")
+    files = result["inventory"]["files"]
+    compare(21, len(files), "inventory size")
+    hashes = {item["path"]: item["sha256"] for item in files}
+    check_image_set(hashes)
+    handoff = expected_handoff(result)
+    compare(dict(handoff, swissHeadAnglesDeg=ANGLES, expectedAxes=axes),
+            result["headAuditArguments"], "audit arguments")
+    compare(sorted(OSD_REFERENCES), sorted(handoff["requiredBodies"]), "control nodes")
+    compare([dict(id=node, status="ok", linkCount=1) for node in handoff["requiredBodies"]],
+            audit["requiredBodies"], "required bodies")
+    compare(10, len(audit["links"]), "audit links")
+    compare(10, len(handoff["expectedImages"]), "image pin count")
+    compare(10, len(result["generatedCh"]), "generated CH count")
+    generated = {row["model"]: row for row in result["generatedCh"]}
+    for pin in handoff["expectedImages"]:
+        node = pin["parentId"]
+        osd = OSD_REFERENCES[node]
+        ch = osd.removesuffix(".osd") + ".ch"
+        compare(hashes[osd], pin["sha256"], node + " image pin")
+        check_fields(dict(sourceOsdSha256=hashes[osd], sha256=hashes[ch]), generated[ch], ch)
+        link = checked_link(audit, node, hashes[osd], hashes[ch])
+        compare(pin["schemaPath"], link["schemaPath"], node + " schema path")
+
+
 def checked_pair_arguments(result, audit, *, allow_legacy=False):
     """Only historical receipts may omit the server's handoff. Never repair a changed request."""
     if isinstance(result, dict) and "controlChPairUnavailable" in result:
@@ -70,26 +104,23 @@ def checked_pair_arguments(result, audit, *, allow_legacy=False):
         raise ValueError("controlChPairUnavailable: unknown reason")
     expected = pair_arguments(result)
     try:
-        args = checked_audit_arguments(result)
+        checked_audit_arguments(result)
         # A saved reply can repeat the same wrong Design in both the request and all three poses.
         control = json.loads((FIXTURES / "type-a-control/assemble.json").read_bytes())
         axes = with_linear_limits(control)["expectedAxes"]
-        compare(axes, args["expectedAxes"], "acceptance axes")
-        compare(ANGLES, args["swissHeadAnglesDeg"], "acceptance angles")
         # A complete set of files can still describe different axis limits or disabled joints.
         check_axis_comparison(result, True, "assembly", count=9)
-        check_fields(dict(schema="mm.machine-files/1", complete=True, sourceSha256=expected["sourceSha256"]),
+        check_fields(dict(schema="mm.machine-files/1", complete=True, linkCount=10, sourceSha256=expected["sourceSha256"]),
                      audit, "audited assembly")
         check_audit_axes(audit, axes)
-        for body in (expected["firstBody"], expected["secondBody"]):
-            checked_link(audit, body["nodeId"], body["osdSha256"], body["chSha256"])
+        check_audited_images(result, audit, axes)
         if allow_legacy and "controlChPairArguments" not in result:
             return expected
         actual = result.get("controlChPairArguments")
         compare(expected, actual, "controlChPairArguments")
         return actual
     except (KeyError, TypeError) as exc:
-        raise ValueError("Missing or invalid X1/Y2 audit data") from exc
+        raise ValueError("Missing or invalid split-head acceptance data") from exc
 
 
 def capture(root, server, installation):
@@ -126,15 +157,12 @@ def check_package(root, result, audit):
     compare(sorted(["Images", name]), sorted(p.name for p in directory.iterdir()), "package")
     images = directory / "Images"
     require(images.resolve(strict=True) == images and images.is_dir(), "Unexpected Images directory")
-    names = sorted(Path(model).with_suffix(ext).name
-                   for model in OSD_REFERENCES.values() for ext in (".osd", ".ch"))
-    compare(names, sorted(p.name for p in images.iterdir()), "image files")
-    files = {path: read_artifact(directory / path) for path in [name] + ["Images/" + n for n in names]}
+    compare(IMAGE_NAMES, sorted(p.name for p in images.iterdir()), "image files")
+    files = {path: read_artifact(directory / path) for path in [name] + ["Images/" + n for n in IMAGE_NAMES]}
     hashes = {path: digest(data) for path, data in files.items()}
     compare([dict(path=k, size=len(files[k]), sha256=hashes[k]) for k in sorted(files)],
             sorted(result["inventory"]["files"], key=lambda row: row["path"]), "inventory")
-    records = "".join(f"{n} {hashes['Images/' + n]}\n" for n in names)
-    compare(IMAGE_SET, digest(records.encode("ascii")), "acceptance image set")
+    check_image_set(hashes)
     check_fields(dict(machineCoreVerified=True, xmlSha256=hashes[name],
                       manifestSha256=CONTROL_MANIFEST), result["skeleton"], "skeleton")
     compare(hashes[name], audit["sourceSha256"], "audited XML")
@@ -165,23 +193,15 @@ def check_package(root, result, audit):
 def verify(root, result, audit, pair):
     check_fields(dict(schema="mm.swiss-osd-assembly/1", template=TEMPLATE, units="mm",
                       toolChangeMm=TOOL_CHANGE, diagnostics=[]), result, "assembly")
-    check_fields(dict(schema="mm.machine-files/1", complete=True, linkCount=10,
-                      branchActivityChecked=False, shapeMatchChecked=False,
+    check_fields(dict(branchActivityChecked=False, shapeMatchChecked=False,
                       motionChecked=False, collisionsChecked=False), audit, "audit")
-    compare(10, len(audit["links"]), "audit links")
     checked_pair_arguments(result, audit, allow_legacy=True)
     data = check_package(root, result, audit)
-    handoff = expected_handoff(result)
     axes = result["headAuditArguments"]["expectedAxes"]  # Pinned by checked_pair_arguments above.
-    compare(dict(handoff, swissHeadAnglesDeg=ANGLES, expectedAxes=axes),
-            result["headAuditArguments"], "audit arguments")
-    compare([dict(id=node, status="ok", linkCount=1) for node in handoff["requiredBodies"]],
-            audit["requiredBodies"], "required bodies")
     check_linear_xml(data, axes)
     chains = result["skeleton"]["kinematicChains"]
     check_kinematic_chains(data, chains, include_y2=True)
     check_relative_travel(chains)
-    check_comparison(audit, [], "image pins")
     check_pair(result, pair)
 
 
