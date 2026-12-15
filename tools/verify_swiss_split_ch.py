@@ -41,6 +41,43 @@ def prepare_acceptance(send, tmp):
     return example["assemblyArguments"]
 
 
+def checked_link(audit, node, osd_hash, ch_hash):
+    links = [row for row in audit["links"] if row["parentId"] == node]
+    require(len(links) == 1, f"Expected exactly one audit link for {node}")
+    link = links[0]
+    check_fields(dict(referencesValid=True, schemaIndex=0), link, node)
+    osd = OSD_REFERENCES[node]
+    for key, sha in (("osd", osd_hash), ("ch", ch_hash)):
+        reference = osd.removesuffix(".osd").replace("/", "\\") + "." + key
+        check_fields(dict(reference=reference, status="ok", sha256=sha), link[key], reference)
+    return link
+
+
+def checked_audit_arguments(result):
+    args = result["headAuditArguments"]
+    check_fields(dict(path=result["xmlPath"], sourceSha256=result["skeleton"]["xmlSha256"]),
+                 args, "audit input")
+    return args
+
+
+def checked_pair_arguments(result, audit, *, allow_legacy=False):
+    """Only historical receipts may omit the server's handoff. Never repair a changed request."""
+    expected = pair_arguments(result)
+    try:
+        checked_audit_arguments(result)
+        check_fields(dict(schema="mm.machine-files/1", complete=True, sourceSha256=expected["sourceSha256"]),
+                     audit, "audited assembly")
+        for body in (expected["firstBody"], expected["secondBody"]):
+            checked_link(audit, body["nodeId"], body["osdSha256"], body["chSha256"])
+        if allow_legacy and "controlChPairArguments" not in result:
+            return expected
+        actual = result.get("controlChPairArguments")
+        compare(expected, actual, "controlChPairArguments")
+        return actual
+    except (KeyError, TypeError) as exc:
+        raise ValueError("Missing or invalid X1/Y2 audit data") from exc
+
+
 def capture(root, server, installation):
     """Use a new private scratch directory. Never rerun anything during replay."""
     root.mkdir()
@@ -58,9 +95,10 @@ def capture(root, server, installation):
         with stdio_session(server, installation) as send:
             args = prepare_acceptance(send, tmp)
             result = record("response.json", "assemble_swiss_osd_package", **args)
-            compare(args["expectedAxes"], result["headAuditArguments"]["expectedAxes"], "axes")
-            record("audit.json", "audit_machine_files", **result["headAuditArguments"])
-            record("check-pair.json", "check_ch_pair", **pair_arguments(result))
+            audit_args = checked_audit_arguments(result)
+            compare(args["expectedAxes"], audit_args["expectedAxes"], "axes")
+            audit = record("audit.json", "audit_machine_files", **audit_args)
+            record("check-pair.json", "check_ch_pair", **checked_pair_arguments(result, audit))
 
 
 def check_package(root, result, audit):
@@ -100,11 +138,9 @@ def check_package(root, result, audit):
         compare(64, stats["Hulls"], node)
         geometry = {key.lower(): value for key, value in stats.items()}
         generated.append(dict(model=ch, sourceOsdSha256=hashes[osd], sha256=hashes[ch], geometry=geometry))
-        link, = [item for item in audit["links"] if item["parentId"] == node]
-        check_fields(dict(referencesValid=True, schemaIndex=0), link, node)
+        link = checked_link(audit, node, hashes[osd], hashes[ch])
         for key, path in (("ch", ch), ("osd", osd)):
-            check_fields(dict(reference=path.replace("/", "\\"), status="ok", sha256=hashes[path],
-                              byteCount=len(files[path])), link[key], path)
+            compare(len(files[path]), link[key]["byteCount"], path)
         compare(geometry, link["ch"]["hullData"], ch)
     compare(sorted(expected), sorted(bindings), "XML bindings")
     compare(sorted(generated, key=lambda row: row["model"]),
@@ -120,6 +156,7 @@ def verify(root, result, audit, pair):
                       branchActivityChecked=False, shapeMatchChecked=False,
                       motionChecked=False, collisionsChecked=False), audit, "audit")
     compare(10, len(audit["links"]), "audit links")
+    checked_pair_arguments(result, audit, allow_legacy=True)
     data = check_package(root, result, audit)
     handoff = expected_handoff(result)
     axes = with_linear_limits(result["headAuditArguments"])["expectedAxes"]
