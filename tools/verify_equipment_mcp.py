@@ -1,10 +1,12 @@
 """Verify read-only milling equipment inspection over MCP stdio."""
 
 import argparse
-from math import isclose
+from functools import reduce
+from math import cos, isclose, radians, sin
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from equipment_matrices import _multiply
 from verify_step_facet_package_mcp import call, digest
 from verify_step_import_mcp import stdio_session
 
@@ -90,6 +92,29 @@ def check_value(actual, expected, label):
         raise ValueError(f"{label}: expected {expected!r}, received {actual!r}")
 
 
+def check_sino_points(snapshot):
+    """Compare local XML matrices against anzory's CAM 20.4.1 observations (7720830321)."""
+    slides = translation(580, 310, 0)
+    table, face = snapshot["outputs"]
+
+    def check(frame, center, point, label):
+        check_value(list(frame[3:12:4]), center, label + ".center")
+        p = _multiply(frame, translation(10, 30, 40))
+        check_value(list(p[3:12:4]), point, label + ".P")
+
+    check(_multiply(slides, table["wrapperMatrix"]), [0, 0, -777], [10, 30, -737], "Workpiece0")
+    for angle, expected in [(0, [450, 30, -527]), (90, [450, -40, -537])]:
+        a = radians(snapshot["axisScale"] * angle)
+        rotation = [cos(a), -sin(a), 0, 0,
+                    sin(a), cos(a), 0, 0,
+                    0, 0, 1, 0,
+                    0, 0, 0, 1]
+        # Stock SINO T0 references TransformData. Apply that translation exactly once.
+        frame = reduce(_multiply, (slides, snapshot["connectorMatrix"], snapshot["transformDataMatrix"],
+                                   snapshot["axisMatrix"], rotation, face["wrapperMatrix"]))
+        check(frame, [440, 0, -567], expected, f"Workpiece A={angle}")
+
+
 def read_reference(path):
     if not path.is_file() or path.suffix.lower() != ".xml" or path.stat().st_size != SOURCE_SIZE:
         raise ValueError(f"{path}: expected an XML file of {SOURCE_SIZE} bytes")
@@ -130,6 +155,7 @@ def verify(server, root, references):
         for path in references:
             result = call(send, TOOL, dict(path=str(path), sourceSha256=SOURCE_SHA256))
             check_value(result, EXPECTED, path.name)
+            check_sino_points(result)
             check_files()
         bench = call(send, TOOL, dict(path=str(BENCH), sourceSha256=BENCH_PIN))
         check_value(bench, BENCH_EXPECTED, "bench")
