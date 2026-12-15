@@ -14,7 +14,7 @@ from swiss_joint_reference import AXES, check_joint_result
 from verify_exchange import stdio_session
 from verify_layout import compare
 from verify_swiss_draft_mcp import HOLDER_READBACK, check_xml
-from verify_swiss_manual_b_mcp import FIXTURES, check_matrix, multiply, rotate_about_center
+from verify_swiss_manual_b_mcp import FIXTURES, check_matrix, check_number, multiply, rotate_about_center
 from verify_swiss_osd_assembly import (
     ASSEMBLE, ASSEMBLY_FLAGS, CONTROL_MANIFEST, IMAGES, NODE_IMAGE_POSES, TEMPLATE,
     artifact_directory, check_comparison, check_fields, check_local_images, digest,
@@ -103,6 +103,44 @@ def check_linear_xml(data, axes):
         number(block, "DesignTimeValue", row["design"], optional=row["design"] == 0)
     z2, = (row for row in axes if row["axis"] == "Z2")
     return number(dimensions, "MaxZ", z2["max"], optional=True)
+
+
+def check_relative_travel(chains):
+    """Bound changes from Home with rotation held fixed on this split Type A fixture."""
+    def translation_bounds(name, *roles):
+        path = chains[name][:len(roles)]
+        compare(list(roles), [node["role"] for node in path], name)
+        bounds = [[0, 0] for _ in range(3)]
+        for node in path[1:-1]:
+            role, joint = node["role"], node["joint"]
+            compare("Linear", node["connection"], role)
+            check_fields(dict(units="mm", limitsEnabled=True, inverted=False), joint, role)
+            require(joint["home"] == joint["design"] == 0 and joint["scale"] == 1,
+                    f"Unexpected zero or scale for {role}")
+            low, high = joint["min"], joint["max"]
+            require(low <= 0 <= high, f"Home outside limits for {role}")
+            for interval, component in zip(bounds, joint["directionInBaseAtHome"], strict=True):
+                a, b = component * low, component * high
+                interval[0] += min(a, b)
+                interval[1] += max(a, b)
+        return bounds
+
+    head = translation_bounds("axial11", "Base", "Y1", "X1", "B")
+    spindles = {
+        "C1": translation_bounds("mainSpindle", "Base", "Z1", "C1"),
+        "C2": translation_bounds("subSpindle", "Base", "X2", "Z2", "C2"),
+    }
+    # The paths have no shared linear joints. Y2 is on a separate branch.
+    expected = {"C1": [(-42.5, 75), (-64, 32.5), (-160, 5)],
+                "C2": [(-42.5, 75), (-114.125, 57.5), (-120.5, 20)]}
+    result = {}
+    for role, spindle in spindles.items():
+        relative = [[h[0] - s[1], h[1] - s[0]] for h, s in zip(head, spindle, strict=True)]
+        for axis, pair, ref in zip("XYZ", relative, expected[role], strict=True):
+            for value, target in zip(pair, ref, strict=True):
+                check_number(value, target, f"B relative to {role} along {axis}")
+        result[role] = relative
+    return result
 
 
 def head_files(result, directory, prefix=""):
@@ -233,7 +271,9 @@ def verify(server, installation, root, *, linear_limits=False):
         travel = {}
         if linear_limits:
             max_z = check_linear_xml(files[result["id"] + ".xml"], args["expectedAxes"])
-            travel = dict(checkedLinearLimitsMm=args["linearLimitsMm"], maxZMm=max_z)
+            relative = check_relative_travel(result["skeleton"]["kinematicChains"])
+            travel = dict(checkedLinearLimitsMm=args["linearLimitsMm"], maxZMm=max_z,
+                          relativeBDisplacementInBaseMm=relative)
         with stdio_session(server, root / "absent") as send:
             audit = audit_head(send, result, args["expectedAxes"], preview["swissHeads"])
         for name, content in files.items():

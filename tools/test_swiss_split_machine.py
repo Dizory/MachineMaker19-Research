@@ -8,7 +8,8 @@ import xml.etree.ElementTree as ET
 from verify_swiss_manual_b_mcp import FIXTURES
 from verify_swiss_osd_assembly import check_handoff, expected_handoff
 from verify_swiss_split_machine import (
-    ANGLES, check_audit_axes, check_linear_xml, checked_xml, check_poses, with_linear_limits,
+    ANGLES, check_audit_axes, check_linear_xml, checked_xml, check_poses, check_relative_travel,
+    with_linear_limits,
 )
 
 
@@ -16,7 +17,48 @@ def control_assembly():
     return json.loads((FIXTURES / "type-a-control/assemble.json").read_bytes())
 
 
+def relative_travel_chains():
+    nodes = {"Base": dict(role="Base", connection="Unset", joint=None)}
+    for axis in with_linear_limits(control_assembly())["expectedAxes"]:
+        role = axis["role"]
+        joint = {key: value for key, value in axis.items()
+                 if key not in ("role", "parentRole", "axis", "connection")}
+        nodes[role] = dict(role=role, connection=axis["connection"], joint=joint)
+    paths = dict(axial11=("Base", "Y1", "X1", "B"), mainSpindle=("Base", "Z1", "C1"),
+                 subSpindle=("Base", "X2", "Z2", "C2"), y2=("Base", "Y2"))
+    return {name: [deepcopy(nodes[role]) for role in path] for name, path in paths.items()}
+
+
 class SplitScenarioTests(unittest.TestCase):
+    def test_relative_travel_from_axial_tool_to_each_spindle(self):
+        expected = {
+            "C1": [[-42.5, 75], [-64, 32.5], [-160, 5]],
+            "C2": [[-42.5, 75], [-114.125, 57.5], [-120.5, 20]],
+        }
+        self.assertEqual(expected, check_relative_travel(relative_travel_chains()))
+
+    def test_relative_travel_excludes_y2_limits(self):
+        chains = relative_travel_chains()
+        expected = check_relative_travel(chains)
+        chains["y2"][1]["joint"].update(min=-600, max=900)
+        self.assertEqual(expected, check_relative_travel(chains))
+
+    def test_relative_travel_rejects_unexpected_linear_joint_values(self):
+        changes = (
+            ("X2", "directionInBaseAtHome", [0, -1, 0]),
+            ("Z1", "directionInBaseAtHome", [0, 0, 1]),
+            ("X1", "max", 76),
+            ("X1", "home", 1),
+            ("X1", "design", -1),
+            ("X1", "scale", 2),
+        )
+        for role, field, value in changes:
+            with self.subTest(role=role, field=field), self.assertRaises(ValueError):
+                chains = relative_travel_chains()
+                node = next(node for chain in chains.values() for node in chain if node["role"] == role)
+                node["joint"][field] = value
+                check_relative_travel(chains)
+
     def test_linear_limits_only_update_linear_min_and_max(self):
         args = control_assembly()
         original = deepcopy(args)
