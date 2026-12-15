@@ -4,7 +4,16 @@
 
 ## Приёмка одного токарного автомата с ручной B
 
-Для [контрольного запроса с ходами и CH](contracts/swiss/MM-08.md#создание-оболочек-в-mcp) в ветке разработки вызовите `prepare_swiss_control_example` с `{"splitHead":true,"acceptanceSetup":true}`. Вернувшийся объект `assemblyArguments` готов для `assemble_swiss_osd_package` без ручного заполнения диапазонов.
+В [ветке разработки MCP](https://github.com/Dizory/MachineMakerMcp/blob/469d15a987a86f0b47a63216e8ec1eb88dacdb4b/README.md#оболочки-ch-и-позиция-смены-инструмента) [контрольный комплект с ходами и CH](contracts/swiss/MM-08.md#создание-оболочек-в-mcp) проверяется за четыре вызова. Для этого примера оставьте угол B равным 45,25°.
+
+| Шаг | Вызов | Вход |
+|---|---|---|
+| 1 | `prepare_swiss_control_example` | `{"splitHead":true,"acceptanceSetup":true}` |
+| 2 | `assemble_swiss_osd_package` | `assemblyArguments` из шага 1 |
+| 3 | `audit_machine_files` | `headAuditArguments` из шага 2 |
+| 4 | `check_ch_pair` | [`controlChPairArguments`](contracts/swiss/MM-08.md#готовые-аргументы-проверки-x1-и-y2) из шага 2 после сверки аудита |
+
+Шаг 3 проверяет комплектность. На шаге 4 ожидаются зазор при Y2 = 7 мм и намеренное пересечение при Y2 = 10 мм. Автоматическую передачу аргументов четвёртого шага проверили на синтетических ответах. Для расчёта на другом станке нужны его собственные позы.
 
 На [контрольном Type A с шестью ходами и десятью CH](contracts/swiss/MM-08.md#комплект-type-a-с-шестью-ходами-и-десятью-ch) проверены четыре исходных критерия. Границы проверки движения приведены в [результатах SprutCAM 19](contracts/swiss/MM-08.md#повторная-проверка-в-sprutcam-19110). [Сборка с CH](contracts/swiss/MM-08.md#создание-оболочек-в-mcp) доступна через stdio в ветке разработки. В 0.2.0 этой опции ещё нет.
 
@@ -46,9 +55,9 @@
 
 В ветку `integration/mm-tools-v1` на GitHub вошли [MCP №9](https://github.com/Dizory/MachineMakerMcp/pull/9) и [№5](https://github.com/Dizory/MachineMakerMcp/pull/5). На этой базе с [габаритами головки](https://github.com/Dizory/MachineMakerMcp/commit/8dd5b77b5cbacbb9a2b1464879c0196ba75ae5e7) прошли 189 целевых тестов, включая сохранение коэффициентов float32 при измерении границ и восстановление структуры STEP. Эти изменения не входят в опубликованную 0.2.0.
 
-В [отдельной пробе с четырьмя изображениями](contracts/swiss/MM-08.md#модели-главного-и-встречного-шпинделей) MachineCore 19.11.0 и 20.4.1 сохранил модели на X1, B, C1, C2. На обоих новых XML проверен [PR MachineMakerMcp №6](https://github.com/Dizory/MachineMakerMcp/pull/6) в изолированной сборке [30f73fc](https://github.com/Dizory/MachineMakerMcp/commit/30f73fc383ae29795e77d4513f958d5217a6072b). Вызов `audit_machine_files` через stdio с `requiredBodies=["AxisX1","AxisB","AxisC1","AxisC2"]` прочитал 2804 байта, нашёл четыре прямые ссылки и по четыре треугольника на модель. Все хеши OSD совпали с протоколом. Без назначенных оболочек каждый обязательный узел получил `ch_required`, весь комплект — `complete=false`. Слияния не было.
+В [отдельной пробе с четырьмя изображениями](contracts/swiss/MM-08.md#модели-главного-и-встречного-шпинделей) MachineCore 19.11.0 и 20.4.1 сохранил модели на X1, B, C1, C2. На обоих новых XML проверен [PR MachineMakerMcp №6](https://github.com/Dizory/MachineMakerMcp/pull/6) в изолированной сборке [30f73fc](https://github.com/Dizory/MachineMakerMcp/commit/30f73fc383ae29795e77d4513f958d5217a6072b). Вызов `audit_machine_files` через stdio с `requiredBodies=["AxisX1","AxisB","AxisC1","AxisC2"]` прочитал 2804 байта, нашёл четыре прямые ссылки и по четыре треугольника на модель. Все хеши OSD совпали с протоколом. Без назначенных оболочек каждый обязательный узел получил `ch_required`, весь комплект — `complete=false`. На момент этой пробы PR оставался открытым. Позднее он вошёл в `main` в коммите `47921f4`.
 
-[Сборка комплекта Swiss](contracts/swiss/MM-08.md#основание-и-десять-моделей-type-a) поддерживает все десять моделей Type A, включая основание. На 19 и 20 проверены 11 файлов итоговой сборки и сравнение девяти осей. Повторная загрузка в MachineCore подтверждена для [двух OSD](contracts/swiss/MM-08.md#загрузка-итогового-комплекта) и [десяти OSD](contracts/swiss/MM-08.md#повторная-загрузка-десяти-моделей-mcp). Проверка итоговой сборки в CAM пока не проведена.
+[Сборка комплекта Swiss](contracts/swiss/MM-08.md#основание-и-десять-моделей-type-a) поддерживает все десять моделей Type A, включая основание. На 19 и 20 проверены 11 файлов итоговой сборки и сравнение девяти осей. Повторная загрузка в MachineCore подтверждена для [двух OSD](contracts/swiss/MM-08.md#загрузка-итогового-комплекта) и [десяти OSD](contracts/swiss/MM-08.md#повторная-загрузка-десяти-моделей-mcp). Этот опыт относился к комплекту без CH. В SprutCAM 19 и 20 позже проверяли [другой контрольный комплект с десятью CH](contracts/swiss/MM-08.md#комплект-type-a-с-шестью-ходами-и-десятью-ch).
 
 ## Распределение работы
 
