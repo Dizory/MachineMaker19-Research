@@ -28,27 +28,39 @@ ANGLES = [0, 45.25, 90]
 LOCAL = (("spindleImages", "axis", "axis-local"), ("nodeImages", "role", "node-local"))
 
 
+def split_head_request(directory):
+    request = json.loads((FIXTURES / "type-a-split-head.json").read_bytes())
+    request["path"] = str(directory / "assembly.mm.json")
+    return request
+
+
+def split_assembly_request(directory, head):
+    """Build the independent control request from the public fixtures."""
+    extras = json.loads((FIXTURES / "type-a-control/assemble.json").read_bytes())
+    request = dict(head, expectedAxes=extras["expectedAxes"])
+    for key, field, _ in LOCAL:
+        request[key] = extras[key]
+        for row in request[key]:
+            row["path"] = str(directory / (row[field] + ".osd"))
+    return request
+
+
 def check_inputs(example, tmp):
     directory = artifact_directory(example, tmp)
-    request = json.loads((FIXTURES / "type-a-split-head.json").read_bytes())
-    manifest = directory / "assembly.mm.json"
-    request["path"] = str(manifest)
-    raw = read_artifact(manifest)
+    request = split_head_request(directory)
+    raw = read_artifact(directory / "assembly.mm.json")
     compare(request["manifestSha256"], digest(raw), "split manifest")
     check_fields(dict(manifestSha256=digest(raw), **ASSEMBLY_FLAGS), example, "example")
     for number, row in zip((1, 2), json.loads(raw)["models"], strict=True):
         name = f"part-{number:04}.osd"
         check_fields(dict(path=name, sha256=digest(read_artifact(directory / name))), row, name)
     compare(dict(request, swissHeadAnglesDeg=ANGLES), example["headImageArguments"], "head images")
-    extras = json.loads((FIXTURES / "type-a-control/assemble.json").read_bytes())
-    request["expectedAxes"] = extras["expectedAxes"]
+    request = split_assembly_request(directory, request)
     sources = {}
-    for key, field, _ in LOCAL:
+    for key, _, _ in LOCAL:
         sources[key] = {}
-        request[key] = extras[key]
         for row in request[key]:
-            path = directory / (row[field] + ".osd")
-            row["path"] = str(path)
+            path = Path(row["path"])
             sources[key][path] = read_artifact(path)
             compare(row["sourceSha256"], digest(sources[key][path]), path.name)
     compare(request, example["assemblyArguments"], "assembly arguments")

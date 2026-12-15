@@ -13,18 +13,32 @@ from swiss_split_ch_pair import check_pair, pair_arguments
 from verify_exchange import stdio_session
 from verify_layout import compare
 from verify_swiss_osd_assembly import (
-    CONTROL_MANIFEST, TEMPLATE, artifact_directory, check_axis_comparison, check_comparison,
+    ASSEMBLY_FLAGS, CONTROL_MANIFEST, TEMPLATE, artifact_directory, check_axis_comparison, check_comparison,
     check_fields, digest, expected_handoff, read_artifact,
 )
 from verify_swiss_osd_draft import check_kinematic_chains
 from verify_swiss_osd_package import call, require
 from verify_swiss_split_machine import (
-    ANGLES, check_audit_axes, check_linear_xml, check_relative_travel, with_linear_limits,
+    ANGLES, check_audit_axes, check_linear_xml, check_relative_travel,
+    split_assembly_request, split_head_request, with_linear_limits,
 )
 
 TOOL_CHANGE = dict(x1=0, z1=-100, z2=0)
 # SHA-256 over sorted ASCII "basename sha256\n" records for the 20 acceptance images.
 IMAGE_SET = "5d953d4b668cbfeaa4cf3982bfd95efad829f357de8de8d3e3a45309fe1ffaa5"
+
+
+def prepare_acceptance(send, tmp):
+    """Check the server's full request before forwarding it unchanged to the writer."""
+    example = call(send, "prepare_swiss_control_example", splitHead=True, acceptanceSetup=True)
+    directory = artifact_directory(example, tmp)
+    head = split_head_request(directory)
+    check_fields(dict(schema="mm.swiss-control-example/1", manifestSha256=head["manifestSha256"],
+                      **ASSEMBLY_FLAGS), example, "control example")
+    expected = with_linear_limits(split_assembly_request(directory, head))
+    expected.update(generateCh=True, toolChangeMm=TOOL_CHANGE)
+    compare(expected, example.get("assemblyArguments"), "acceptance request")
+    return example["assemblyArguments"]
 
 
 def capture(root, server, installation):
@@ -42,10 +56,8 @@ def capture(root, server, installation):
 
     with patch.dict(os.environ, TMP=str(tmp), TEMP=str(temp), TMPDIR=str(tmp)):
         with stdio_session(server, installation) as send:
-            example = call(send, "prepare_swiss_control_example", splitHead=True)
-            args = with_linear_limits(example["assemblyArguments"])
-            result = record("response.json", "assemble_swiss_osd_package", **args,
-                            generateCh=True, toolChangeMm=TOOL_CHANGE)
+            args = prepare_acceptance(send, tmp)
+            result = record("response.json", "assemble_swiss_osd_package", **args)
             compare(args["expectedAxes"], result["headAuditArguments"]["expectedAxes"], "axes")
             record("audit.json", "audit_machine_files", **result["headAuditArguments"])
             record("check-pair.json", "check_ch_pair", **pair_arguments(result))
