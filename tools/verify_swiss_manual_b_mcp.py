@@ -155,15 +155,21 @@ def verify_errors(send):
                 raise ValueError(f"{value!r}: expected {code}, received {result!r}")
 
 
+def check_schema(schema):
+    properties = schema["properties"]
+    if set(properties) not in ({"setup"}, {"setup", "basePose"}) or schema["required"] != ["setup"]:
+        raise ValueError("Unexpected Swiss input schema")
+    if "basePose" in properties and properties["basePose"].get("default", False) is not None:
+        raise ValueError("basePose must default to null")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path, help="Local MachineMakerMcp DLL")
     args = parser.parse_args()
     with TemporaryDirectory() as temp, stdio_session(args.server, Path(temp) / "absent") as send:
         tool, = [t for t in send("tools/list", {})["tools"] if t["name"] == TOOL]
-        schema = tool["inputSchema"]
-        if set(schema["properties"]) != {"setup"} or schema["required"] != ["setup"]:
-            raise ValueError("Unexpected Swiss input schema")
+        check_schema(tool["inputSchema"])
         zero_pose = verify_reference(send, FIXTURES / "v19")
         verify_reference(send, FIXTURES / "v20")
         verify_other_poses(send, zero_pose)
