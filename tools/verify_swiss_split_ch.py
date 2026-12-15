@@ -1,0 +1,144 @@
+"""Replay the MM-08 split Type A MCP receipts offline, or explicitly record a fresh run."""
+
+import argparse
+import json
+import os
+import re
+from pathlib import Path
+from unittest.mock import patch
+from xml.etree import ElementTree as ET
+
+from prepare_swiss_hulls import OSD_REFERENCES, check_hull_records
+from swiss_split_ch_pair import check_pair, pair_arguments
+from verify_exchange import stdio_session
+from verify_layout import compare
+from verify_swiss_osd_assembly import (
+    CONTROL_MANIFEST, TEMPLATE, artifact_directory, check_axis_comparison, check_comparison,
+    check_fields, digest, expected_handoff, read_artifact,
+)
+from verify_swiss_osd_draft import check_kinematic_chains
+from verify_swiss_osd_package import call, require
+from verify_swiss_split_machine import (
+    ANGLES, check_audit_axes, check_linear_xml, check_relative_travel, with_linear_limits,
+)
+
+TOOL_CHANGE = dict(x1=0, z1=-100, z2=0)
+# SHA-256 over sorted ASCII "basename sha256\n" records for the 20 acceptance images.
+IMAGE_SET = "5d953d4b668cbfeaa4cf3982bfd95efad829f357de8de8d3e3a45309fe1ffaa5"
+
+
+def capture(root, server, installation):
+    """Use a new private scratch directory. Never rerun anything during replay."""
+    root.mkdir()
+    tmp, temp = root / "TMP", root / "TEMP"
+    tmp.mkdir()
+    temp.mkdir()
+
+    def record(filename, tool, **args):
+        reply = call(send, tool, **args)
+        with (root / filename).open("x", encoding="utf-8") as stream:
+            json.dump(reply, stream, indent=2)
+        return reply
+
+    with patch.dict(os.environ, TMP=str(tmp), TEMP=str(temp), TMPDIR=str(tmp)):
+        with stdio_session(server, installation) as send:
+            example = call(send, "prepare_swiss_control_example", splitHead=True)
+            args = with_linear_limits(example["assemblyArguments"])
+            result = record("response.json", "assemble_swiss_osd_package", **args,
+                            generateCh=True, toolChangeMm=TOOL_CHANGE)
+            compare(args["expectedAxes"], result["headAuditArguments"]["expectedAxes"], "axes")
+            record("audit.json", "audit_machine_files", **result["headAuditArguments"])
+            record("check-pair.json", "check_ch_pair", **pair_arguments(result))
+
+
+def check_package(root, result, audit):
+    tmp = root / "TMP"
+    directory = artifact_directory(result, tmp)
+    require(directory.parent == tmp and directory.name.startswith("MachineMakerSwissImages-"),
+            "Unexpected assembly directory")
+    require(re.fullmatch(r"MM_[a-f0-9]{32}", result["id"]), "Unexpected machine ID")
+    name = result["id"] + ".xml"
+    compare(str(directory / name), result["xmlPath"], "XML path")
+    compare(sorted(["Images", name]), sorted(p.name for p in directory.iterdir()), "package")
+    images = directory / "Images"
+    require(images.resolve(strict=True) == images and images.is_dir(), "Unexpected Images directory")
+    names = sorted(Path(model).with_suffix(ext).name
+                   for model in OSD_REFERENCES.values() for ext in (".osd", ".ch"))
+    compare(names, sorted(p.name for p in images.iterdir()), "image files")
+    files = {path: read_artifact(directory / path) for path in [name] + ["Images/" + n for n in names]}
+    hashes = {path: digest(data) for path, data in files.items()}
+    compare([dict(path=k, size=len(files[k]), sha256=hashes[k]) for k in sorted(files)],
+            sorted(result["inventory"]["files"], key=lambda row: row["path"]), "inventory")
+    records = "".join(f"{n} {hashes['Images/' + n]}\n" for n in names)
+    compare(IMAGE_SET, digest(records.encode("ascii")), "acceptance image set")
+    check_fields(dict(machineCoreVerified=True, xmlSha256=hashes[name],
+                      manifestSha256=CONTROL_MANIFEST), result["skeleton"], "skeleton")
+    compare(hashes[name], audit["sourceSha256"], "audited XML")
+    xml = ET.fromstring(files[name])
+    compare(["X1(0) Z1(-100) Z2(0)"],
+            [n.get("DefaultValue") for n in xml.findall("SCType/ToolChangeMachineState")], "tool change")
+    bindings = [(node.tag, image.get("DefaultValue"), image.get("CHFileName"))
+                for node in xml.iter() for image in node.findall("ImageFile")]
+    expected = []
+    generated = []
+    for node, osd in OSD_REFERENCES.items():
+        ch = osd.removesuffix(".osd") + ".ch"
+        expected.append((node, osd.replace("/", "\\"), ch.replace("/", "\\")))
+        stats = check_hull_records(files[osd], files[ch])
+        compare(64, stats["Hulls"], node)
+        geometry = {key.lower(): value for key, value in stats.items()}
+        generated.append(dict(model=ch, sourceOsdSha256=hashes[osd], sha256=hashes[ch], geometry=geometry))
+        link, = [item for item in audit["links"] if item["parentId"] == node]
+        check_fields(dict(referencesValid=True, schemaIndex=0), link, node)
+        for key, path in (("ch", ch), ("osd", osd)):
+            check_fields(dict(reference=path.replace("/", "\\"), status="ok", sha256=hashes[path],
+                              byteCount=len(files[path])), link[key], path)
+        compare(geometry, link["ch"]["hullData"], ch)
+    compare(sorted(expected), sorted(bindings), "XML bindings")
+    compare(sorted(generated, key=lambda row: row["model"]),
+            sorted(result["generatedCh"], key=lambda row: row["model"]), "generated CH")
+    return files[name]
+
+
+def verify(root, result, audit, pair):
+    check_fields(dict(schema="mm.swiss-osd-assembly/1", template=TEMPLATE, units="mm",
+                      toolChangeMm=TOOL_CHANGE, diagnostics=[]), result, "assembly")
+    check_axis_comparison(result, True, "assembly", count=9)
+    check_fields(dict(schema="mm.machine-files/1", complete=True, linkCount=10,
+                      branchActivityChecked=False, shapeMatchChecked=False,
+                      motionChecked=False, collisionsChecked=False), audit, "audit")
+    compare(10, len(audit["links"]), "audit links")
+    data = check_package(root, result, audit)
+    handoff = expected_handoff(result)
+    axes = with_linear_limits(result["headAuditArguments"])["expectedAxes"]
+    compare(dict(handoff, swissHeadAnglesDeg=ANGLES, expectedAxes=axes),
+            result["headAuditArguments"], "audit arguments")
+    compare([dict(id=node, status="ok", linkCount=1) for node in handoff["requiredBodies"]],
+            audit["requiredBodies"], "required bodies")
+    check_linear_xml(data, axes)
+    chains = result["skeleton"]["kinematicChains"]
+    check_kinematic_chains(data, chains, include_y2=True)
+    check_relative_travel(chains)
+    check_audit_axes(audit)
+    check_comparison(audit, [], "image pins")
+    check_pair(result, pair)
+
+
+def replay(root):
+    verify(root, *(json.loads(read_artifact(root / filename))
+                   for filename in ("response.json", "audit.json", "check-pair.json")))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path, help="saved run or new directory for --server")
+    parser.add_argument("--server", type=Path, help="record via MCP DLL and native generators")
+    parser.add_argument("--installation", type=Path, help="matching MachineMaker home for --server")
+    options = parser.parse_args()
+    if bool(options.server) != bool(options.installation):
+        parser.error("--server and --installation must be supplied together")
+    folder = options.directory.resolve()
+    if options.server:
+        capture(folder, options.server.resolve(strict=True), options.installation.resolve(strict=True))
+    replay(folder)
+    print("OK: 10 OSD, 10 CH, 640 hulls, X1/Y2 separated at 7 mm and overlapping at 10 mm (static)")
