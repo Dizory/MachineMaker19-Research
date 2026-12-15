@@ -1,0 +1,177 @@
+"""Assemble and audit only the built-in split Swiss Type A example in a fresh directory."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+from unittest.mock import patch
+
+from swiss_holder_reference import expected_xml, holder_frames, xml_points
+from swiss_joint_reference import check_joint_result
+from verify_exchange import stdio_session
+from verify_layout import compare
+from verify_swiss_draft_mcp import HOLDER_READBACK, check_xml
+from verify_swiss_manual_b_mcp import FIXTURES, check_matrix
+from verify_swiss_osd_assembly import (
+    ASSEMBLE, ASSEMBLY_FLAGS, CONTROL_MANIFEST, IMAGES, NODE_IMAGE_POSES, TEMPLATE,
+    artifact_directory, check_comparison, check_fields, check_local_images, digest,
+    expected_handoff, read_artifact,
+)
+from verify_swiss_osd_draft import check_kinematic_chains
+from verify_swiss_osd_package import call, require
+from verify_swiss_split_clearance import PINS
+
+ANGLES = [0, 45.25, 90]
+LOCAL = (("spindleImages", "axis", "axis-local"), ("nodeImages", "role", "node-local"))
+
+
+def check_inputs(example, tmp):
+    directory = artifact_directory(example, tmp)
+    request = json.loads((FIXTURES / "type-a-split-head.json").read_bytes())
+    manifest = directory / "assembly.mm.json"
+    request["path"] = str(manifest)
+    raw = read_artifact(manifest)
+    compare(request["manifestSha256"], digest(raw), "split manifest")
+    check_fields(dict(manifestSha256=digest(raw), **ASSEMBLY_FLAGS), example, "example")
+    for number, row in zip((1, 2), json.loads(raw)["models"], strict=True):
+        name = f"part-{number:04}.osd"
+        check_fields(dict(path=name, sha256=digest(read_artifact(directory / name))), row, name)
+    compare(dict(request, swissHeadAnglesDeg=ANGLES), example["headImageArguments"], "head images")
+    extras = json.loads((FIXTURES / "type-a-control/assemble.json").read_bytes())
+    request["expectedAxes"] = extras["expectedAxes"]
+    sources = {}
+    for key, field, _ in LOCAL:
+        sources[key] = {}
+        request[key] = extras[key]
+        for row in request[key]:
+            path = directory / (row[field] + ".osd")
+            row["path"] = str(path)
+            sources[key][path] = read_artifact(path)
+            compare(row["sourceSha256"], digest(sources[key][path]), path.name)
+    compare(request, example["assemblyArguments"], "assembly arguments")
+    return sources
+
+
+def head_files(result, directory, prefix=""):
+    files = {}
+    for row, name, branch in zip(result["images"], PINS, ("fixed", "rotating"), strict=True):
+        relative = prefix + name
+        check_fields(dict(parentId=Path(name).stem, branch=branch, model=relative,
+                          status="ok", sha256=PINS[name], snapCount=0), row, name)
+        files[name] = read_artifact(directory / relative)
+        compare(PINS[name], digest(files[name]), relative)
+    return files
+
+
+def check_preview(poses, setup):
+    p = setup["holderPositionsMm"]
+    for angle, ref in zip(ANGLES, poses, strict=True):
+        check_fields(dict(frame="X1", units="mm", angleDeg=angle, effectiveDeg=angle,
+                          surfaceSeparation=dict(status="separated", gapMm=0.5, normalInX1=[1, 0, 0])),
+                     ref, "split preview")
+        # Use the measured Type A holder bases, independently of the MCP implementation.
+        frames = holder_frames("19", angle, setup["designDeg"], setup["centerInX1Mm"],
+                               setup["thicknessMm"], p["lathe7"], p["axial11"])
+        for key in ("lathe7", "axial11"):
+            check_matrix(ref["holders"][key], frames[key], f"{key} preview at {angle}")
+
+
+def check_poses(reference, heads):
+    for angle, ref, head in zip(ANGLES, reference, heads, strict=True):
+        for key in ("frame", "units", "angleDeg", "effectiveDeg", "surfaceSeparation",
+                    "fixedBoundsMm", "rotatingBoundsMm"):
+            compare(ref[key], head[key], key)
+        for key in ("lathe7", "axial11"):
+            check_matrix(head["holders"][key], ref["holders"][key], f"{key} at {angle}")
+
+
+def checked_xml(result, directory):
+    require(re.fullmatch(r"MM_[a-f0-9]{32}", result["id"]), "Unexpected machine ID")
+    xml = directory / (result["id"] + ".xml")
+    compare(str(xml), result["xmlPath"], "fresh XML path")
+    data = read_artifact(xml)
+    require(b"CHFileName" not in data, "Unexpected hull reference")
+    return xml, data
+
+
+def check_assembly(result, args, tmp, sources, reference):
+    check_fields(dict(schema="mm.swiss-osd-assembly/1", template=TEMPLATE, units="mm",
+                      manifestSha256=args["manifestSha256"], diagnostics=[], **ASSEMBLY_FLAGS),
+                 result, "assembly")
+    directory = artifact_directory(result, tmp)
+    xml, data = checked_xml(result, directory)
+    skeleton = result["skeleton"]
+    check_fields(dict(machineCoreVerified=True, manifestSha256=CONTROL_MANIFEST,
+                      xmlSha256=digest(data), holderReadback=HOLDER_READBACK), skeleton, "skeleton")
+    setup = args["setup"]
+    check_xml(xml, setup, result["editorVersion"], result["guid"], set(),
+              spindles=True, node_roles=list(NODE_IMAGE_POSES))
+    positions = setup["holderPositionsMm"]
+    compare(expected_xml(positions["lathe7"], positions["axial11"]), xml_points(xml), "holder offsets")
+    check_kinematic_chains(data, skeleton["kinematicChains"], include_y2=True)
+    check_joint_result(result, setup["initialDeg"], setup["designDeg"])
+    saved = head_files(result, directory, "Images/")
+    require(saved == reference, "Head OSD bytes changed")
+    files = {xml.name: data, **{"Images/" + name: raw for name, raw in saved.items()}}
+    for key, field, frame in LOCAL:
+        check_local_images(result, key, directory, files, sources[key], field, frame)
+    compare(11, len(files))
+    compare([dict(path=p, size=len(files[p]), sha256=digest(files[p])) for p in sorted(files)],
+            result["inventory"]["files"], "inventory")
+    return directory, files
+
+
+def audit_head(send, result, axes, poses):
+    expected = expected_handoff(result)
+    compare(10, len(expected["requiredBodies"]))
+    args = result["headAuditArguments"]
+    compare(dict(expected, swissHeadAnglesDeg=ANGLES, expectedAxes=axes), args, "head audit arguments")
+    audit = call(send, "audit_machine_files", **args)
+    check_comparison(audit, [], "image pins", count=10)
+    check_fields(dict(linkCount=10, complete=False, shapeMatchChecked=False, collisionsChecked=False,
+                      motionChecked=False, branchActivityChecked=False), audit, "audit")
+    compare([dict(id=p, status="ch_required", linkCount=1) for p in expected["requiredBodies"]],
+            audit["requiredBodies"], "OSD without CH")
+    for link in audit["links"]:
+        parent = link["parentId"]
+        require(link["referencesValid"] and link["ch"]["status"] == "unassigned", parent)
+        check_fields(dict(status="ok", surfaceTriangles=384 if parent + ".osd" in PINS else 4),
+                     link["osd"], parent)
+    check_fields(dict(matches=True, comparedCount=9, comparedFields=27, differences=[], unresolved=[]),
+                 audit["xmlAxisComparison"], "XML axes")
+    check_poses(poses, audit["swissHeads"])
+    return audit
+
+
+def verify(server, installation, root):
+    root.mkdir()
+    tmp, temp = root / "tmp", root / "temp"
+    tmp.mkdir()
+    temp.mkdir()
+    with patch.dict(os.environ, TMP=str(tmp), TEMP=str(temp), TMPDIR=str(tmp)):
+        with stdio_session(server, installation) as send:
+            example = call(send, "prepare_swiss_control_example", splitHead=True)
+            sources = check_inputs(example, tmp)
+            preview = call(send, IMAGES, **example["headImageArguments"])
+            reference = head_files(preview, artifact_directory(preview, tmp))
+            args = example["assemblyArguments"]
+            check_preview(preview["swissHeads"], args["setup"])
+            result = call(send, ASSEMBLE, **args)
+        directory, files = check_assembly(result, args, tmp, sources, reference)
+        with stdio_session(server, root / "absent") as send:
+            audit = audit_head(send, result, args["expectedAxes"], preview["swissHeads"])
+        for name, content in files.items():
+            require(read_artifact(directory / name) == content, f"Changed file {name}")
+    return dict(xmlPath=result["xmlPath"], axes=audit["xmlAxisComparison"]["comparedCount"],
+                images=audit["imageComparison"]["matchedCount"], angles=ANGLES,
+                complete=audit["complete"], **ASSEMBLY_FLAGS)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("serverDll", type=Path)
+    parser.add_argument("installation", type=Path, help="MachineMaker directory matching MM_CAM_EXE")
+    parser.add_argument("newScratch", type=Path)
+    args = parser.parse_args()
+    print(json.dumps(verify(args.serverDll.resolve(strict=True), args.installation.resolve(strict=True),
+                            args.newScratch.resolve())))
