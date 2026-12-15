@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from itertools import permutations
 from math import cos, isfinite, radians, sin, sqrt
 from pathlib import Path
 
@@ -12,6 +13,7 @@ TEMPLATE = Path(__file__).resolve().parents[1] / "contracts/swiss/type-a-split-m
 XML_SHA256 = "f41a000b8cec0da2307e2ae723a8fd3c4dea393b04b1929e7e9f5106a3ec79ad"
 ANGLES = (0, 45.25, 90)
 PAIRS = ("PU", "PV", "PW")
+LABELS = tuple("".join(order) for order in permutations("UVW"))
 
 
 def _reference(angle):
@@ -39,16 +41,20 @@ def _step(row, angle, tolerance):
     delta = {name: None if value is None else value - expected[name] for name, value in measured.items()}
     orientation = "incomplete"
     matches = None
+    labels = None
     if tolerance is not None and None not in measured.values():
-        matches = all(abs(error) <= tolerance for error in delta.values())
+        # A code lists the candidate reference labels in measured PU, PV, PW order.
+        labels = [order for order in LABELS
+                  if all(abs(measured[key] - expected["P" + label]) <= tolerance
+                         for key, label in zip(PAIRS, order, strict=True))]
+        matches = "UVW" in labels
         # Changing the sign of B and exchanging the two fixed landmarks
         # are indistinguishable by these three distances.
-        reversed_fit = all(abs(measured[key] - expected[other]) <= tolerance
-                           for key, other in zip(PAIRS, ("PU", "PW", "PV"), strict=True))
+        reversed_fit = "UWV" in labels
         orientation = {(True, False): "expected", (False, True): "reversedOrSwapped",
                        (True, True): "ambiguous", (False, False): "neither"}[matches, reversed_fit]
     return dict(bDeg=angle, expectedMm=expected, measuredMm=measured, deltaMm=delta,
-                matches=matches, orientation=orientation)
+                matches=matches, orientation=orientation, compatibleLabels=labels)
 
 
 def compare_measurements(data):
@@ -59,12 +65,14 @@ def compare_measurements(data):
     tolerance = _reading(data["toleranceMm"], "toleranceMm")
     steps = [_step(row, angle, tolerance) for row, angle in zip(data["steps"], ANGLES, strict=True)]
     matches = None if any(s["matches"] is None for s in steps) else all(s["matches"] for s in steps)
+    common = None if matches is None else [
+        order for order in LABELS if all(order in s["compatibleLabels"] for s in steps)]
     # Zero degrees has no handedness. Compare only the two nonzero observations.
     a, b = (s["orientation"] for s in steps[1:])
     decisive = {"expected", "reversedOrSwapped"}
     changed = a != b if a in decisive and b in decisive else None
     return dict(xmlSha256=XML_SHA256, units="mm", toleranceMm=tolerance, steps=steps,
-                matches=matches, orientationPatternChanged=changed, absoluteHomeChecked=False,
+                matches=matches, commonLabels=common, orientationPatternChanged=changed, absoluteHomeChecked=False,
                 camVerified=False, motionChecked=False, chChecked=False)
 
 

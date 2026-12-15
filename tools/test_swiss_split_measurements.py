@@ -40,6 +40,8 @@ class CompareSplitMeasurementsTests(unittest.TestCase):
         result = compare_measurements(data)
         self.assertIsNone(result["matches"])
         self.assertEqual([step["orientation"] for step in result["steps"]], ["incomplete"] * 3)
+        self.assertIsNone(result["commonLabels"])
+        self.assertEqual([step["compatibleLabels"] for step in result["steps"]], [None] * 3)
 
     def test_matches_independently_calculated_distances(self):
         result = compare_measurements(complete_measurements())
@@ -50,6 +52,7 @@ class CompareSplitMeasurementsTests(unittest.TestCase):
             [step["orientation"] for step in result["steps"]],
             ["ambiguous", "expected", "expected"],
         )
+        self.assertEqual(result["commonLabels"], ["UVW"])
         for step in result["steps"]:
             for key in LANDMARKS:
                 self.assertAlmostEqual(step["deltaMm"][key], 0, places=9)
@@ -68,9 +71,48 @@ class CompareSplitMeasurementsTests(unittest.TestCase):
             [step["orientation"] for step in result["steps"]],
             ["ambiguous", "expected", "reversedOrSwapped"],
         )
+        self.assertCountEqual(result["steps"][0]["compatibleLabels"], ["UVW", "UWV"])
+        self.assertEqual(result["steps"][1]["compatibleLabels"], ["UVW"])
+        self.assertEqual(result["steps"][2]["compatibleLabels"], ["UWV"])
+        self.assertEqual(result["commonLabels"], [])
         delta = result["steps"][-1]["deltaMm"]
         self.assertAlmostEqual(delta["PV"], pw - pv)
         self.assertAlmostEqual(delta["PW"], pv - pw)
+
+    def test_detects_consistent_cyclic_relabeling(self):
+        data = complete_measurements()
+        for step in data["steps"]:
+            step.update(PU=step["PV"], PV=step["PW"], PW=step["PU"])
+        result = compare_measurements(data)
+        self.assertIs(result["matches"], False)
+        self.assertEqual([step["orientation"] for step in result["steps"]], ["neither"] * 3)
+        self.assertCountEqual(result["steps"][0]["compatibleLabels"], ["VWU", "WVU"])
+        self.assertEqual(result["steps"][1]["compatibleLabels"], ["VWU"])
+        self.assertEqual(result["steps"][2]["compatibleLabels"], ["VWU"])
+        self.assertEqual(result["commonLabels"], ["VWU"])
+
+    def test_midpoint_between_u_and_v_at_middle_angle(self):
+        data = complete_measurements()
+        middle = data["steps"][1]
+        midpoint = (middle["PU"] + middle["PV"]) / 2
+        error = max(abs(midpoint - middle[key]) for key in ("PU", "PV"))
+        self.assertLess(0.05055, error)
+        self.assertLess(error, 0.05056)
+        middle.update(PU=midpoint, PV=midpoint)
+        # The binary midpoint need not be exactly equidistant from both references.
+        reference = compare_measurements(data)["steps"][1]["expectedMm"]
+        edge = max(abs(midpoint - reference[key]) for key in ("PU", "PV"))
+        self.assertAlmostEqual(edge, error, places=12)
+        for tolerance, labels, common in (
+            (0.05055, [], []),
+            (math.nextafter(edge, 0), [], []),
+            (edge, ["UVW", "VUW"], ["UVW"]),
+            (0.05056, ["UVW", "VUW"], ["UVW"]),
+        ):
+            with self.subTest(tolerance=tolerance):
+                result = compare_measurements(data | {"toleranceMm": tolerance})
+                self.assertCountEqual(result["steps"][1]["compatibleLabels"], labels)
+                self.assertEqual(result["commonLabels"], common)
 
     def test_wide_tolerance_makes_both_orientations_plausible(self):
         data = complete_measurements()
@@ -79,6 +121,10 @@ class CompareSplitMeasurementsTests(unittest.TestCase):
         self.assertIs(result["matches"], True)
         self.assertIsNone(result["orientationPatternChanged"])
         self.assertEqual([step["orientation"] for step in result["steps"]], ["ambiguous"] * 3)
+        labels = ["UVW", "UWV", "VUW", "VWU", "WUV", "WVU"]
+        for step in result["steps"]:
+            self.assertCountEqual(step["compatibleLabels"], labels)
+        self.assertCountEqual(result["commonLabels"], labels)
 
     def test_partial_report_keeps_deltas_without_assuming_a_tolerance(self):
         data = complete_measurements()
@@ -88,6 +134,8 @@ class CompareSplitMeasurementsTests(unittest.TestCase):
         self.assertIsNone(result["matches"])
         self.assertIsNone(result["orientationPatternChanged"])
         self.assertAlmostEqual(result["steps"][1]["deltaMm"]["PU"], 0.125)
+        self.assertIsNone(result["commonLabels"])
+        self.assertEqual([step["compatibleLabels"] for step in result["steps"]], [None] * 3)
 
     def test_zero_is_a_measurement_and_null_is_incomplete(self):
         data = complete_measurements()
@@ -101,6 +149,12 @@ class CompareSplitMeasurementsTests(unittest.TestCase):
                 self.assertEqual(step["orientation"], orientation)
                 if value == 0:
                     self.assertAlmostEqual(step["deltaMm"]["PU"], -expected)
+                    self.assertEqual(step["compatibleLabels"], [])
+                    self.assertEqual(result["commonLabels"], [])
+                else:
+                    self.assertIsNone(step["compatibleLabels"])
+                    self.assertIsNone(result["commonLabels"])
+                    self.assertEqual(result["steps"][1]["compatibleLabels"], ["UVW"])
 
     def test_rejects_invalid_input(self):
         data = complete_measurements()
