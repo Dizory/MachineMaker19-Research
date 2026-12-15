@@ -1,13 +1,80 @@
 """Offline checks for the split-head scenario. No server, machine XML or native code."""
 from copy import deepcopy
+import json
 from pathlib import Path
 import unittest
+import xml.etree.ElementTree as ET
 
+from verify_swiss_manual_b_mcp import FIXTURES
 from verify_swiss_osd_assembly import check_handoff, expected_handoff
-from verify_swiss_split_machine import ANGLES, check_audit_axes, checked_xml, check_poses
+from verify_swiss_split_machine import (
+    ANGLES, check_audit_axes, check_linear_xml, checked_xml, check_poses, with_linear_limits,
+)
+
+
+def control_assembly():
+    return json.loads((FIXTURES / "type-a-control/assemble.json").read_bytes())
 
 
 class SplitScenarioTests(unittest.TestCase):
+    def test_linear_limits_only_update_linear_min_and_max(self):
+        args = control_assembly()
+        original = deepcopy(args)
+        updated = with_linear_limits(args)
+        limits = {"X1": (-42.5, 75), "Y1": (-64, 32.5), "Z1": (-160, 5),
+                  "X2": (-25, 50.125), "Y2": (-15, 30.25), "Z2": (-120.5, 20)}
+        self.assertCountEqual([dict(role=role, min=low, max=high) for role, (low, high) in limits.items()],
+                              updated["linearLimitsMm"])
+        expected = deepcopy(original)
+        for axis in expected["expectedAxes"]:
+            if axis["role"] in limits:
+                axis["min"], axis["max"] = limits[axis["role"]]
+        self.assertEqual(expected, {key: value for key, value in updated.items() if key != "linearLimitsMm"})
+        for axis in updated["expectedAxes"]:
+            if axis["role"] in limits:
+                self.assertEqual((0, 0), (axis["home"], axis["design"]))
+            axis["directionInBaseAtHome"][0] = 100
+        updated["setup"]["centerInX1Mm"][0] = 100
+        updated["nodeImages"].clear()
+        self.assertEqual(original, args)
+
+    def test_linear_xml_values(self):
+        axes = with_linear_limits(control_assembly())["expectedAxes"]
+        root = ET.Element("SCCollection")
+        machine = ET.SubElement(root, "SCType", Type="SwissLathe2ChannelTemplate")
+        dimensions = ET.SubElement(machine, "MachineDimensions")
+        states = ET.SubElement(machine, "MachineStateParameters")
+        for axis in axes:
+            state = ET.SubElement(states, f"Axis{axis['axis']}Pos")
+            for tag, field in (("Min", "min"), ("Max", "max"), ("InitialValue", "home"),
+                               ("DesignTimeValue", "design")):
+                ET.SubElement(state, tag, DefaultValue=str(axis[field]))
+        self.assertIsNone(check_linear_xml(ET.tostring(root), axes))
+
+        for state in states:
+            for element in state:
+                with self.subTest(axis=state.tag, field=element.tag):
+                    value = element.attrib["DefaultValue"]
+                    element.set("DefaultValue", str(float(value) + 1))
+                    with self.assertRaises(ValueError):
+                        check_linear_xml(ET.tostring(root), axes)
+                    element.set("DefaultValue", value)
+
+        for state in states:
+            state.remove(state.find("DesignTimeValue"))
+        max_z = ET.SubElement(dimensions, "MaxZ", DefaultValue="20")
+        self.assertEqual(20, check_linear_xml(ET.tostring(root), axes))
+        for value in ("-120.5", "140.5"):
+            with self.subTest(max_z=value), self.assertRaises(ValueError):
+                max_z.set("DefaultValue", value)
+                check_linear_xml(ET.tostring(root), axes)
+        max_z.set("DefaultValue", "20")
+        for conflict in (ET.Element("MaxZ", DefaultValue="20"), ET.Element("SCType", ID="MaxZ")):
+            dimensions.append(conflict)
+            with self.assertRaisesRegex(ValueError, "MaxZ"):
+                check_linear_xml(ET.tostring(root), axes)
+            dimensions.remove(conflict)
+
     def test_refuse_external_xml_before_read(self):
         machine = "MM_" + "1" * 32
         with self.assertRaisesRegex(ValueError, "fresh XML path"):

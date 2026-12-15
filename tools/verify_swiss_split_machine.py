@@ -1,13 +1,16 @@
 """Assemble and audit only the built-in split Swiss Type A example in a fresh directory."""
 import argparse
+from copy import deepcopy
+from decimal import Decimal, InvalidOperation
 import json
 import os
 from pathlib import Path
 import re
 from unittest.mock import patch
+import xml.etree.ElementTree as ET
 
 from swiss_holder_reference import expected_xml, holder_frames, translation, xml_points
-from swiss_joint_reference import check_joint_result
+from swiss_joint_reference import AXES, check_joint_result
 from verify_exchange import stdio_session
 from verify_layout import compare
 from verify_swiss_draft_mcp import HOLDER_READBACK, check_xml
@@ -50,6 +53,56 @@ def check_inputs(example, tmp):
             compare(row["sourceSha256"], digest(sources[key][path]), path.name)
     compare(request, example["assemblyArguments"], "assembly arguments")
     return sources
+
+
+def with_linear_limits(args):
+    """Keep the original split-head request and its nine-axis specification intact."""
+    request = deepcopy(args)
+    limits = json.loads((FIXTURES / "type-a-split-travel.json").read_bytes())["linearLimitsMm"]
+    expected = {row["role"]: row for row in request["expectedAxes"]}
+    compare(sorted(AXES), sorted(row["role"] for row in request["expectedAxes"]), "expected roles")
+    compare(sorted(role for role, row in expected.items() if row["connection"] == "Linear"),
+            sorted(row["role"] for row in limits), "travel roles")
+    for row in limits:
+        role = row["role"]
+        check_fields(dict(axis=role, units="mm", home=0, design=0), expected[role], role)
+        expected[role].update(min=row["min"], max=row["max"])
+    request["linearLimitsMm"] = limits
+    return request
+
+
+def check_linear_xml(data, axes):
+    """Verify the saved coordinates against the independent expectedAxes input."""
+    def direct(parent, name, optional=False):
+        hits = [n for n in parent if n.tag == name or n.get("ID") == name]
+        if optional and not hits:
+            return None
+        require(len(hits) == 1 and hits[0].tag == name and hits[0].get("ID", name) == name,
+                f"Missing or ambiguous {parent.tag}/{name}")
+        return hits[0]
+
+    def number(parent, name, expected, optional=False):
+        field = direct(parent, name, optional)
+        if field is None:
+            return
+        try:
+            actual = Decimal(field.get("DefaultValue", ""))
+        except InvalidOperation as exc:
+            raise ValueError(f"Invalid {parent.tag}/{name}") from exc
+        require(actual.is_finite() and actual == expected, f"Unexpected {parent.tag}/{name}")
+        return float(actual)
+
+    machine, = ET.fromstring(data).findall("./SCType[@Type='SwissLathe2ChannelTemplate']")
+    state = direct(machine, "MachineStateParameters")
+    dimensions = direct(machine, "MachineDimensions")
+    compare(sorted(AXES), sorted(row["axis"] for row in axes), "expected addresses")
+    for row in axes:
+        block = direct(state, f"Axis{row['axis']}Pos")
+        for field, key in (("Min", "min"), ("Max", "max"), ("InitialValue", "home")):
+            number(block, field, row[key])
+        number(block, "DesignTimeValue", row["design"], optional=row["design"] == 0)
+    z2, = (row for row in axes if row["axis"] == "Z2")
+    return number(dimensions, "MaxZ", z2["max"], optional=True)
 
 
 def head_files(result, directory, prefix=""):
@@ -160,7 +213,7 @@ def audit_head(send, result, axes, poses):
     return audit
 
 
-def verify(server, installation, root):
+def verify(server, installation, root, *, linear_limits=False):
     root.mkdir()
     tmp, temp = root / "tmp", root / "temp"
     tmp.mkdir()
@@ -172,16 +225,22 @@ def verify(server, installation, root):
             preview = call(send, IMAGES, **example["headImageArguments"])
             reference = head_files(preview, artifact_directory(preview, tmp))
             args = example["assemblyArguments"]
+            if linear_limits:
+                args = with_linear_limits(args)
             check_preview(preview["swissHeads"], args["setup"])
             result = call(send, ASSEMBLE, **args)
         directory, files = check_assembly(result, args, tmp, sources, reference)
+        travel = {}
+        if linear_limits:
+            max_z = check_linear_xml(files[result["id"] + ".xml"], args["expectedAxes"])
+            travel = dict(checkedLinearLimitsMm=args["linearLimitsMm"], maxZMm=max_z)
         with stdio_session(server, root / "absent") as send:
             audit = audit_head(send, result, args["expectedAxes"], preview["swissHeads"])
         for name, content in files.items():
             require(read_artifact(directory / name) == content, f"Changed file {name}")
     return dict(xmlPath=result["xmlPath"], axes=audit["xmlAxisComparison"]["comparedCount"],
                 images=audit["imageComparison"]["matchedCount"], angles=ANGLES,
-                complete=audit["complete"], **ASSEMBLY_FLAGS)
+                complete=audit["complete"], **ASSEMBLY_FLAGS, **travel)
 
 
 if __name__ == "__main__":
@@ -189,6 +248,8 @@ if __name__ == "__main__":
     parser.add_argument("serverDll", type=Path)
     parser.add_argument("installation", type=Path, help="MachineMaker directory matching MM_CAM_EXE")
     parser.add_argument("newScratch", type=Path)
+    parser.add_argument("--linear-limits", action="store_true",
+                        help="Set six asymmetric travel ranges and check all nine saved axes")
     args = parser.parse_args()
     print(json.dumps(verify(args.serverDll.resolve(strict=True), args.installation.resolve(strict=True),
-                            args.newScratch.resolve())))
+                            args.newScratch.resolve(), linear_limits=args.linear_limits)))
