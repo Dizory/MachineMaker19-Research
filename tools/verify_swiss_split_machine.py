@@ -122,6 +122,16 @@ def check_assembly(result, args, tmp, sources, reference):
     return directory, files
 
 
+def check_audit_axes(audit):
+    check_fields(dict(matches=True, expectedCount=9, comparedCount=9, comparedFields=27,
+                      kinematicsChecked=False, unitsChecked=False, differences=[], unresolved=[]),
+                 audit["xmlAxisComparison"], "XML axes")
+    # This specific control machine expects all six linear connections, including Y2.
+    for head in audit["swissHeads"]:
+        for row in head["xmlAxisParameters"]:
+            require(not row.get("explicitlyDisabled"), f"Disabled control axis {row['axis']}")
+
+
 def audit_head(send, result, axes, poses):
     expected = expected_handoff(result)
     compare(10, len(expected["requiredBodies"]))
@@ -140,9 +150,7 @@ def audit_head(send, result, axes, poses):
         require(link["referencesValid"] and link["ch"]["status"] == "unassigned", parent)
         check_fields(dict(status="ok", surfaceTriangles=384 if parent + ".osd" in PINS else 4),
                      link["osd"], parent)
-    check_fields(dict(matches=True, expectedCount=9, comparedCount=9, comparedFields=27,
-                      kinematicsChecked=False, unitsChecked=False, differences=[], unresolved=[]),
-                 audit["xmlAxisComparison"], "XML axes")
+    check_audit_axes(audit)
     check_poses(poses, audit["swissHeads"])
     # Both pinned meshes use the same local origin at the centre of B when B = 0.
     fixed = translation(*CENTER)

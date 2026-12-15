@@ -4,7 +4,7 @@ from pathlib import Path
 import unittest
 
 from verify_swiss_osd_assembly import check_handoff, expected_handoff
-from verify_swiss_split_machine import ANGLES, checked_xml, check_poses
+from verify_swiss_split_machine import ANGLES, check_audit_axes, checked_xml, check_poses
 
 
 class SplitScenarioTests(unittest.TestCase):
@@ -33,6 +33,18 @@ class SplitScenarioTests(unittest.TestCase):
         rows[1]["status"] = "EMPTY_AXIS"
         case["auditArguments"] = None
         self.assertIsNone(check_handoff(self.fail, case))
+
+    def test_numeric_match_cannot_override_disabled_control_axis(self):
+        axes = ("X1", "Y1", "Z1", "C1", "X2", "Y2", "Z2", "C2", "B")
+        audit = dict(xmlAxisComparison=dict(matches=True, expectedCount=9, comparedCount=9,
+                     comparedFields=27, kinematicsChecked=False, unitsChecked=False, differences=[], unresolved=[]),
+                     swissHeads=[dict(xmlAxisParameters=[dict(axis=a, status="ok") for a in axes]) for _ in ANGLES])
+        check_audit_axes(audit)
+        for axis in ("X1", "Y2"):
+            changed = deepcopy(audit)
+            changed["swissHeads"][-1]["xmlAxisParameters"][axes.index(axis)]["explicitlyDisabled"] = True
+            with self.assertRaisesRegex(ValueError, "Disabled control axis " + axis):
+                check_audit_axes(changed)
 
     def test_pose_correspondence(self):
         ref = [dict(angleDeg=a, effectiveDeg=a, frame="X1", units="mm",
