@@ -6,12 +6,12 @@ from pathlib import Path
 import re
 from unittest.mock import patch
 
-from swiss_holder_reference import expected_xml, holder_frames, xml_points
+from swiss_holder_reference import expected_xml, holder_frames, translation, xml_points
 from swiss_joint_reference import check_joint_result
 from verify_exchange import stdio_session
 from verify_layout import compare
 from verify_swiss_draft_mcp import HOLDER_READBACK, check_xml
-from verify_swiss_manual_b_mcp import FIXTURES, check_matrix
+from verify_swiss_manual_b_mcp import FIXTURES, check_matrix, multiply, rotate_about_center
 from verify_swiss_osd_assembly import (
     ASSEMBLE, ASSEMBLY_FLAGS, CONTROL_MANIFEST, IMAGES, NODE_IMAGE_POSES, TEMPLATE,
     artifact_directory, check_comparison, check_fields, check_local_images, digest,
@@ -19,7 +19,7 @@ from verify_swiss_osd_assembly import (
 )
 from verify_swiss_osd_draft import check_kinematic_chains
 from verify_swiss_osd_package import call, require
-from verify_swiss_split_clearance import PINS
+from verify_swiss_split_clearance import CENTER, PINS
 
 ANGLES = [0, 45.25, 90]
 LOCAL = (("spindleImages", "axis", "axis-local"), ("nodeImages", "role", "node-local"))
@@ -116,6 +116,7 @@ def check_assembly(result, args, tmp, sources, reference):
     for key, field, frame in LOCAL:
         check_local_images(result, key, directory, files, sources[key], field, frame)
     compare(11, len(files))
+    compare("mm.swiss-files/1", result["inventory"]["schema"], "inventory schema")
     compare([dict(path=p, size=len(files[p]), sha256=digest(files[p])) for p in sorted(files)],
             result["inventory"]["files"], "inventory")
     return directory, files
@@ -128,7 +129,9 @@ def audit_head(send, result, axes, poses):
     compare(dict(expected, swissHeadAnglesDeg=ANGLES, expectedAxes=axes), args, "head audit arguments")
     audit = call(send, "audit_machine_files", **args)
     check_comparison(audit, [], "image pins", count=10)
-    check_fields(dict(linkCount=10, complete=False, shapeMatchChecked=False, collisionsChecked=False,
+    osd_bytes = sum(f["size"] for f in result["inventory"]["files"] if f["path"].endswith(".osd"))
+    check_fields(dict(schema="mm.machine-files/1", sourceSha256=expected["sourceSha256"], uniqueBytes=osd_bytes,
+                      linkCount=10, complete=False, shapeMatchChecked=False, collisionsChecked=False,
                       motionChecked=False, branchActivityChecked=False), audit, "audit")
     compare([dict(id=p, status="ch_required", linkCount=1) for p in expected["requiredBodies"]],
             audit["requiredBodies"], "OSD without CH")
@@ -137,9 +140,15 @@ def audit_head(send, result, axes, poses):
         require(link["referencesValid"] and link["ch"]["status"] == "unassigned", parent)
         check_fields(dict(status="ok", surfaceTriangles=384 if parent + ".osd" in PINS else 4),
                      link["osd"], parent)
-    check_fields(dict(matches=True, comparedCount=9, comparedFields=27, differences=[], unresolved=[]),
+    check_fields(dict(matches=True, expectedCount=9, comparedCount=9, comparedFields=27,
+                      kinematicsChecked=False, unitsChecked=False, differences=[], unresolved=[]),
                  audit["xmlAxisComparison"], "XML axes")
     check_poses(poses, audit["swissHeads"])
+    # Both pinned meshes use the same local origin at the centre of B when B = 0.
+    fixed = translation(*CENTER)
+    for angle, head in zip(ANGLES, audit["swissHeads"], strict=True):
+        check_matrix(head["fixedToX1"], fixed, "fixed mesh")
+        check_matrix(head["rotatingToX1"], multiply(rotate_about_center(angle, CENTER), fixed), "moving mesh")
     return audit
 
 
