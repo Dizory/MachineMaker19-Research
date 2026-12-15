@@ -14,6 +14,18 @@ from verify_swiss_split_clearance import PINS
 from verify_swiss_split_machine import split_assembly_request, split_head_request, with_linear_limits
 
 
+def check_holder_origins(pose, angle):
+    # Independent X1 reference, in mm, for this split-head fixture only.
+    # https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7731840438
+    expected = {"lathe7": (7.25, -9.25, 40.25)}
+    if angle == 30:
+        expected["axial11"] = (17.75, 1.712812921, 55.049038106)
+    for key, origin in expected.items():
+        matrix = pose["holders"][key]
+        for index, value in zip((3, 7, 11), origin, strict=True):
+            check_number(matrix[index], value, f"{key}[{index}] in X1 at B={angle}")
+
+
 def verify(server, root):
     tmp, temp = root / "TMP", root / "TEMP"
     tmp.mkdir()
@@ -66,6 +78,7 @@ def verify(server, root):
             compare(PINS, {name: digest(read_artifact(output / name)) for name in PINS}, "localized OSDs")
             for angle, pose in zip([0, 30, 90], images["swissHeads"], strict=True):
                 check_number(pose["angleDeg"], angle, "B")
+                check_holder_origins(pose, angle)
                 gap = pose["surfaceSeparation"]
                 compare("separated", gap["status"], "separation")
                 check_number(gap["gapMm"], 0.5, "gap")
@@ -78,4 +91,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with TemporaryDirectory(prefix="mm-custom-head-") as directory:
         verify(args.server.resolve(strict=True), Path(directory).resolve())
-    print("Custom head passed with reversed OSD order, eight template images and three static poses")
+    print("Custom head passed with reversed OSD order, eight template images, three static poses and X1 holder origins")

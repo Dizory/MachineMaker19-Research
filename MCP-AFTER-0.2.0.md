@@ -1,0 +1,26 @@
+# MachineMakerMcp после второй беты
+
+На 15 декабря 2026 года в [канале stable](https://github.com/Dizory/MachineMakerMcp/blob/3662b169d71ce4127735d110395b0155f1c435e7/manifest.json) остаётся 0.2.0 из `3e07880`. Ниже описана [ветка разработки до 0d5bac7](https://github.com/Dizory/MachineMakerMcp/compare/3e07880bf957812fbc4d8bad769c95a7625d5b27...0d5bac7ccd3884052ed765d6bcf9a4fd06fb665a). Число инструментов выросло с 58 до 60. Загрузчик и сценарий публикации не менялись.
+
+## Что можно сделать в новой сборке
+
+- Подготовить [контрольный Swiss Type A](INTEGRATION.md#приёмка-одного-токарного-автомата-с-ручной-b) через новый `prepare_swiss_control_example`. Для раздельной головки и шести ходов передайте `{"splitHead":true,"acceptanceSetup":true}`. Сборка, аудит и проверка пары оболочек выполняются отдельными вызовами. Для сборки требуется совместимая установка MachineMaker.
+- Заменить [две половины головки](https://github.com/Dizory/MachineMakerMcp/blob/0d5bac7ccd3884052ed765d6bcf9a4fd06fb665a/README.md#замена-двух-половин-головки-своими-osd) через `customHead`. Остальные восемь моделей и линейные оси останутся контрольными. Проверьте пакет через `preview_swiss_osd_package` до сборки. Аргументы проверки пары X1/Y2 от эталонной машины нельзя переносить на новую геометрию.
+- Проверить привязки OSD, позы гнёзд, точки Snap, положение головки и пределы осей по [контракту Swiss](contracts/swiss/MM-08.md). При генерации CH пустая ось может остаться в дереве без оболочки.
+- Рассчитать положение точки фрезерной оснастки через новый [`preview_milling_equipment`](contracts/equipment/README.md). Для черновика фрезерного станка реализована проверка явно заданных пар исключений `collisionPairs`.
+
+## Совместимость с 0.2.0
+
+- Без группировки ответ изображений и сборки Swiss сохраняет схему `/1`. При `groupByBranch=true` разберите `mm.swiss-osd-images/2` или `mm.swiss-osd-assembly/2` и массив `images[].sources` каждой группы.
+- В `audit_machine_files` у ссылок появились `schemaPath` и `schemaIndex`, в том числе со значением `null`. При суммарной длине частей путей свыше 65 536 единиц UTF-16 аудит возвращает `MACHINE_SCHEMA_PATH_LIMIT` даже без `expectedImages`. Учитываются повторы общих предков. [Проверка ограничения](https://github.com/Dizory/MachineMakerMcp/blob/0d5bac7ccd3884052ed765d6bcf9a4fd06fb665a/tests/MachineMakerMcp.Tests/MachineImagePinTests.cs#L124-L133).
+- Для углов и координат Swiss проверяется потеря точности при чтении JSON. При наличии `xmlPrecisionErrors` в предпросмотре исправьте исходные параметры до записи XML.
+
+## Что проверено
+
+Автономно прошли 1 674 теста, один тест с установленным MachineCore пропущен. После локальной упаковки и распаковки совпали 38 файлов. В распакованной DLL по SHA-256 сверены все 15 встроенных тем с исходниками, в комплекте совпал [NOTICE](https://github.com/Dizory/MachineMakerMcp/blob/0d5bac7ccd3884052ed765d6bcf9a4fd06fb665a/src/MachineMakerMcp/knowledge/NOTICE.md). Синтетические модели примера встроены в DLL. Отдельных файлов OSD, CH и XML в архиве нет.
+
+На распакованном сервере [проверка через два сеанса stdio](tools/verify_swiss_custom_head.py) подтвердила перестановку деталей и [независимый расчёт Андрея](https://github.com/Dizory/MachineMaker19-Research/pull/1#issuecomment-7731840438). При B = 30° и Design = 0° начало гнезда №11 в X1 равно (17,75 / 1,712812921 / 55,049038106) мм. Гнездо №7 сохранило положение (7,25 / −9,25 / 40,25) мм при 0°, 30° и 90°. Зазор проекций при этих углах составил 0,5 мм. Это статическая проверка синтетической пары. Сборка с заменённой головкой в MachineCore и её симуляция в SprutCAM остаются непроверенными.
+
+## Условия выпуска
+
+В [проекте сервера](https://github.com/Dizory/MachineMakerMcp/blob/0d5bac7ccd3884052ed765d6bcf9a4fd06fb665a/src/MachineMakerMcp/MachineMakerMcp.csproj#L6) пока стоит 0.2.0. Для публикации нужно решение владельца, версия выше 0.2.0 и проверенный коммит в `main`. [Штатный сценарий](https://github.com/Dizory/MachineMakerMcp/blob/0d5bac7ccd3884052ed765d6bcf9a4fd06fb665a/scripts/Publish.ps1#L13-L34) проверяет обе технические предпосылки. Проверка локальной упаковки не охватывает подписание и доставку следующего обновления.
