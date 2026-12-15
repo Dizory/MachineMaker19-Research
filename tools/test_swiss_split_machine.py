@@ -143,17 +143,37 @@ class SplitScenarioTests(unittest.TestCase):
         case["auditArguments"] = None
         self.assertIsNone(check_handoff(self.fail, case))
 
-    def test_numeric_match_cannot_override_disabled_control_axis(self):
-        axes = ("X1", "Y1", "Z1", "C1", "X2", "Y2", "Z2", "C2", "B")
+    def control_audit(self):
+        axes = control_assembly()["expectedAxes"]
         audit = dict(xmlAxisComparison=dict(matches=True, expectedCount=9, comparedCount=9,
                      comparedFields=27, kinematicsChecked=False, unitsChecked=False, differences=[], unresolved=[]),
-                     swissHeads=[dict(xmlAxisParameters=[dict(axis=a, status="ok") for a in axes]) for _ in ANGLES])
-        check_audit_axes(audit)
+                     swissHeads=[dict(angleDeg=a, effectiveDeg=a, initialDeg=45.25, designDeg=0,
+                                      xmlAxisParameters=[dict(axis=row["axis"], status="ok", min=row["min"],
+                                                              max=row["max"], initialValue=row["home"])
+                                                         for row in axes]) for a in ANGLES])
+        return axes, audit
+
+    def test_design_angle_comes_from_requested_axis(self):
+        axes, audit = self.control_audit()
+        next(row for row in axes if row["axis"] == "B")["design"] = 12.5
+        with self.assertRaisesRegex(ValueError, "designDeg"):
+            check_audit_axes(audit, axes)
+        for head in audit["swissHeads"]:
+            head.update(designDeg=12.5, effectiveDeg=head["angleDeg"] - 12.5)
+        check_audit_axes(audit, axes)
+        audit["swissHeads"][0]["effectiveDeg"] = 12.5
+        with self.assertRaisesRegex(ValueError, "effectiveDeg"):
+            check_audit_axes(audit, axes)
+
+    def test_numeric_match_cannot_override_disabled_control_axis(self):
+        axes, audit = self.control_audit()
+        check_audit_axes(audit, axes)
         for axis in ("X1", "Y2"):
             changed = deepcopy(audit)
-            changed["swissHeads"][-1]["xmlAxisParameters"][axes.index(axis)]["explicitlyDisabled"] = True
+            rows = changed["swissHeads"][-1]["xmlAxisParameters"]
+            next(r for r in rows if r["axis"] == axis)["explicitlyDisabled"] = True
             with self.assertRaisesRegex(ValueError, "Disabled control axis " + axis):
-                check_audit_axes(changed)
+                check_audit_axes(changed, axes)
 
     def test_pose_correspondence(self):
         ref = [dict(angleDeg=a, effectiveDeg=a, frame="X1", units="mm",

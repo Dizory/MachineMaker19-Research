@@ -225,14 +225,23 @@ def check_assembly(result, args, tmp, sources, reference):
     return directory, files
 
 
-def check_audit_axes(audit):
+def check_audit_axes(audit, axes):
     check_fields(dict(matches=True, expectedCount=9, comparedCount=9, comparedFields=27,
                       kinematicsChecked=False, unitsChecked=False, differences=[], unresolved=[]),
                  audit["xmlAxisComparison"], "XML axes")
-    # This specific control machine expects all six linear connections, including Y2.
-    for head in audit["swissHeads"]:
+    expected = {row["axis"]: row for row in axes}
+    compare(sorted(AXES), sorted(row["axis"] for row in axes), "control axes")
+    b = expected["B"]
+    # xmlAxisComparison covers limits and Home, but not the design angle of B.
+    for angle, head in zip(ANGLES, audit["swissHeads"], strict=True):
+        check_fields(dict(initialDeg=b["home"], designDeg=b["design"], angleDeg=angle,
+                          effectiveDeg=angle - b["design"]), head, f"audited B at {angle}")
+        compare(sorted(AXES), sorted(row["axis"] for row in head["xmlAxisParameters"]), "saved axes")
         for row in head["xmlAxisParameters"]:
             require(not row.get("explicitlyDisabled"), f"Disabled control axis {row['axis']}")
+            spec = expected[row["axis"]]
+            check_fields(dict(status="ok", min=spec["min"], max=spec["max"], initialValue=spec["home"]),
+                         row, f"saved {row['axis']} at {angle}")
 
 
 def audit_head(send, result, axes, poses):
@@ -253,7 +262,7 @@ def audit_head(send, result, axes, poses):
         require(link["referencesValid"] and link["ch"]["status"] == "unassigned", parent)
         check_fields(dict(status="ok", surfaceTriangles=384 if parent + ".osd" in PINS else 4),
                      link["osd"], parent)
-    check_audit_axes(audit)
+    check_audit_axes(audit, axes)
     check_poses(poses, audit["swissHeads"])
     # Both pinned meshes use the same local origin at the centre of B when B = 0.
     fixed = translation(*CENTER)

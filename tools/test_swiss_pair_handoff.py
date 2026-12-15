@@ -1,8 +1,10 @@
 """Validate the static CH pair handoff with synthetic receipts."""
 
 import unittest
+from pathlib import Path
 
 from swiss_split_ch_pair import pair_arguments
+from test_swiss_acceptance_request import sample_arguments
 from verify_swiss_split_ch import ASSEMBLY_FLAGS, checked_pair_arguments
 
 
@@ -13,14 +15,20 @@ OTHER_SHA = "f" * 64
 
 def receipts():
     path = r"C:\synthetic\machine.xml"
+    axes = sample_arguments(Path("synthetic"))["expectedAxes"]
+    angles = [0, 45.25, 90]
     result = dict(ASSEMBLY_FLAGS, xmlPath=path, skeleton=dict(xmlSha256=XML_SHA), generatedCh=[],
                   axisComparison=dict(matches=True, actualCount=9, expectedCount=9, missingFromSpec=[],
                                       missingFromSkeleton=[], differences=[]),
-                  headAuditArguments=dict(path=path, sourceSha256=XML_SHA))
+                  headAuditArguments=dict(path=path, sourceSha256=XML_SHA, expectedAxes=axes,
+                                          swissHeadAnglesDeg=angles))
     audit = dict(schema="mm.machine-files/1", complete=True, sourceSha256=XML_SHA, links=[],
                  xmlAxisComparison=dict(matches=True, expectedCount=9, comparedCount=9, comparedFields=27,
                                         kinematicsChecked=False, unitsChecked=False, differences=[], unresolved=[]),
-                 swissHeads=[dict(xmlAxisParameters=[dict(axis="Y2")])])
+                 swissHeads=[dict(angleDeg=a, effectiveDeg=a, initialDeg=45.25, designDeg=0,
+                                  xmlAxisParameters=[dict(axis=row["axis"], status="ok", min=row["min"],
+                                                          max=row["max"], initialValue=row["home"])
+                                                     for row in reversed(axes)]) for a in angles])
     for node, osd_hash, ch_hash in (("AxisX1", "b", "c"), ("AxisY2", "d", "e")):
         osd_sha, ch_sha = osd_hash * 64, ch_hash * 64
         result["generatedCh"].append(dict(model=f"Images/{node}.ch", sourceOsdSha256=osd_sha,
@@ -35,6 +43,39 @@ def receipts():
 
 
 class SwissPairHandoffTest(unittest.TestCase):
+    def test_numeric_axis_summary_cannot_mask_changed_head_poses(self):
+        for legacy in (False, True):
+            for change in (
+                lambda args, heads: heads.clear(),
+                lambda args, heads: heads.reverse(),
+                lambda args, heads: heads.append(heads[0]),
+                lambda args, heads: heads[1].pop("designDeg"),
+                lambda args, heads: heads[0].update(designDeg=False),
+                lambda args, heads: heads[1].update(initialDeg=30),
+                lambda args, heads: heads[1].update(angleDeg=0, effectiveDeg=0),
+                lambda args, heads: heads[1].update(effectiveDeg=32.75),
+                lambda args, heads: heads[-1].update(designDeg=12.5, effectiveDeg=77.5),
+                lambda args, heads: heads[1]["xmlAxisParameters"].pop(),
+                lambda args, heads: heads[0]["xmlAxisParameters"][0].update(initialValue=15),
+                lambda args, heads: args["swissHeadAnglesDeg"].reverse(),
+                lambda args, heads: next(row for row in args["expectedAxes"] if row["axis"] == "B").update(design=12.5),
+            ):
+                result, audit = receipts()
+                if legacy:
+                    del result[PAIR_FIELD]
+                change(result["headAuditArguments"], audit["swissHeads"])
+                with self.subTest(legacy=legacy, line=change.__code__.co_firstlineno), self.assertRaises(ValueError):
+                    checked_pair_arguments(result, audit, allow_legacy=legacy)
+
+    def test_matching_but_non_control_design_is_rejected(self):
+        result, audit = receipts()
+        args = result["headAuditArguments"]
+        next(row for row in args["expectedAxes"] if row["axis"] == "B")["design"] = 12.5
+        for pose in audit["swissHeads"]:
+            pose.update(designDeg=12.5, effectiveDeg=pose["angleDeg"] - 12.5)
+        with self.assertRaises(ValueError):
+            checked_pair_arguments(result, audit)
+
     def test_complete_files_do_not_override_axis_mismatches(self):
         for legacy in (False, True):
             for change in (

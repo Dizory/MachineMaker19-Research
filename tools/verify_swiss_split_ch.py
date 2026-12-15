@@ -12,6 +12,7 @@ from prepare_swiss_hulls import OSD_REFERENCES, check_hull_records
 from swiss_split_ch_pair import check_pair, pair_arguments
 from verify_exchange import stdio_session
 from verify_layout import compare
+from verify_swiss_manual_b_mcp import FIXTURES
 from verify_swiss_osd_assembly import (
     ASSEMBLY_FLAGS, CONTROL_MANIFEST, TEMPLATE, artifact_directory, check_axis_comparison, check_comparison,
     check_fields, digest, expected_handoff, read_artifact,
@@ -69,12 +70,17 @@ def checked_pair_arguments(result, audit, *, allow_legacy=False):
         raise ValueError("controlChPairUnavailable: unknown reason")
     expected = pair_arguments(result)
     try:
-        checked_audit_arguments(result)
+        args = checked_audit_arguments(result)
+        # A saved reply can repeat the same wrong Design in both the request and all three poses.
+        control = json.loads((FIXTURES / "type-a-control/assemble.json").read_bytes())
+        axes = with_linear_limits(control)["expectedAxes"]
+        compare(axes, args["expectedAxes"], "acceptance axes")
+        compare(ANGLES, args["swissHeadAnglesDeg"], "acceptance angles")
         # A complete set of files can still describe different axis limits or disabled joints.
         check_axis_comparison(result, True, "assembly", count=9)
         check_fields(dict(schema="mm.machine-files/1", complete=True, sourceSha256=expected["sourceSha256"]),
                      audit, "audited assembly")
-        check_audit_axes(audit)
+        check_audit_axes(audit, axes)
         for body in (expected["firstBody"], expected["secondBody"]):
             checked_link(audit, body["nodeId"], body["osdSha256"], body["chSha256"])
         if allow_legacy and "controlChPairArguments" not in result:
@@ -166,7 +172,7 @@ def verify(root, result, audit, pair):
     checked_pair_arguments(result, audit, allow_legacy=True)
     data = check_package(root, result, audit)
     handoff = expected_handoff(result)
-    axes = with_linear_limits(result["headAuditArguments"])["expectedAxes"]
+    axes = result["headAuditArguments"]["expectedAxes"]  # Pinned by checked_pair_arguments above.
     compare(dict(handoff, swissHeadAnglesDeg=ANGLES, expectedAxes=axes),
             result["headAuditArguments"], "audit arguments")
     compare([dict(id=node, status="ok", linkCount=1) for node in handoff["requiredBodies"]],
