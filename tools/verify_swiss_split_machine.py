@@ -278,6 +278,9 @@ def verify(server, installation, root, *, linear_limits=False):
             audit = audit_head(send, result, args["expectedAxes"], preview["swissHeads"])
         for name, content in files.items():
             require(read_artifact(directory / name) == content, f"Changed file {name}")
+        if linear_limits:
+            with (root / "swiss-osd-assembly.json").open("x", encoding="utf-8") as file:
+                json.dump(result, file, indent=2)
     return dict(xmlPath=result["xmlPath"], axes=audit["xmlAxisComparison"]["comparedCount"],
                 images=audit["imageComparison"]["matchedCount"], angles=ANGLES,
                 complete=audit["complete"], **ASSEMBLY_FLAGS, **travel)
